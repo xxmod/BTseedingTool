@@ -672,6 +672,13 @@ body {
   gap: 8px;
 }
 
+.feed-opt-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .details-box {
   margin-top: 12px;
   font-size: 12px;
@@ -707,6 +714,7 @@ body {
   .status-grid { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
   .feed-add-row { grid-template-columns: 1fr; }
+  .feed-opt-row { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 560px) {

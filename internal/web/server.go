@@ -210,9 +210,11 @@ func (s *Server) handleAddTorrent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Target string `json:"target"`
-		Magnet string `json:"magnet"`
-		URL    string `json:"url"`
+		Target    string `json:"target"`
+		Magnet    string `json:"magnet"`
+		URL       string `json:"url"`
+		Cookie    string `json:"cookie"`
+		UserAgent string `json:"user_agent"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的请求体")
@@ -226,16 +228,20 @@ func (s *Server) handleAddTorrent(w http.ResponseWriter, r *http.Request) {
 		target = strings.TrimSpace(body.URL)
 	}
 	if target == "" {
-		writeError(w, http.StatusBadRequest, "请提供磁力链接或 .torrent 下载地址")
+		writeError(w, http.StatusBadRequest, "请提供磁力链接、InfoHash 或 .torrent 下载地址")
 		return
 	}
 
+	norm, isMag := engine.NormalizeTarget(target)
 	var rec *store.TorrentRecord
 	var err error
-	if strings.HasPrefix(strings.ToLower(target), "magnet:") {
-		rec, err = s.engine.AddMagnet(target, "manual", "")
+	if isMag {
+		rec, err = s.engine.AddMagnet(norm, "manual", "")
 	} else {
-		rec, err = s.engine.AddTorrentURL(r.Context(), target, "manual", "")
+		rec, err = s.engine.AddTorrentURLWithOptions(r.Context(), norm, "manual", "", engine.RequestOptions{
+			Cookie:    body.Cookie,
+			UserAgent: body.UserAgent,
+		})
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

@@ -156,7 +156,7 @@
         <div class="card panel">
           <div class="toolbar">
             <form id="add-torrent-form" class="add-form">
-              <input id="add-target" type="text" class="input" placeholder="粘贴磁力链接 (magnet:?) 或 .torrent 地址">
+              <input id="add-target" type="text" class="input" placeholder="粘贴磁力链接 (v1/v2)、纯 InfoHash 或 .torrent / PT 下载地址">
               <button type="submit" class="btn btn-primary">添加种子</button>
             </form>
             <div class="toolbar-actions">
@@ -364,8 +364,8 @@
           <div class="card panel">
             <div class="panel-head">
               <div>
-                <h2 class="panel-title">公开种子 RSS 自动拉取</h2>
-                <p class="panel-sub">内置开源镜像合规源，也可自由添加任意 RSS / Atom 订阅地址。</p>
+                <h2 class="panel-title">公开 / PT 种子订阅源自动拉取</h2>
+                <p class="panel-sub">兼容 RSS 2.0、Atom、Torznab (Jackett/Prowlarr)、NexusPHP (PT)、Nyaa、JSON API、HTML 列表页与纯文本（自动转码 GBK/Big5）；私有种子 (private=1) 自动禁止注入公共 Tracker。</p>
               </div>
               <button type="button" id="cfg-sync-rss" class="btn btn-sm">立即拉取一次</button>
             </div>
@@ -392,8 +392,12 @@
             </div>
             <div class="feed-add-row">
               <input id="new-rss-name" type="text" class="input input-sm" placeholder="自定义源名称">
-              <input id="new-rss-url" type="url" class="input input-sm" placeholder="https://example.com/rss.xml">
-              <button type="button" id="add-rss-btn" class="btn btn-sm">添加 RSS 源</button>
+              <input id="new-rss-url" type="url" class="input input-sm" placeholder="RSS / Atom / Torznab / JSON / HTML 页面地址">
+              <button type="button" id="add-rss-btn" class="btn btn-sm">添加订阅源</button>
+            </div>
+            <div class="feed-opt-row">
+              <input id="new-rss-cookie" type="password" class="input input-sm" placeholder="可选：站点 Cookie（PT 站或登录态源使用）" autocomplete="off">
+              <input id="new-rss-ua" type="text" class="input input-sm" placeholder="可选：自定义 User-Agent">
             </div>
           </div>
 

@@ -316,7 +316,8 @@
           <td>
             <div class="torrent-name" title="${esc(t.name)}">${esc(t.name)}</div>
             <div class="torrent-sub">
-              <span>${t.source === 'rss' ? 'RSS 自动' : '手动添加'}</span>
+              <span>${t.source === 'rss' ? '自动订阅' : '手动添加'}</span>
+              ${t.private ? '<span class="badge badge-info">私有(PT)</span>' : ''}
               <span>${esc(t.info_hash.slice(0, 10))}</span>
               ${protectTag(t)}
             </div>
@@ -453,7 +454,12 @@
         <label class="check-inline feed-info">
           <input type="checkbox" data-feed-idx="${idx}" ${f.enabled ? 'checked' : ''}>
           <div class="feed-info">
-            <div>${esc(f.name)} ${f.builtin ? '<span class="badge">内置</span>' : ''}</div>
+            <div>
+              ${esc(f.name)}
+              ${f.builtin ? '<span class="badge">内置</span>' : ''}
+              ${f.cookie ? '<span class="badge badge-info">已设 Cookie</span>' : ''}
+              ${f.user_agent ? '<span class="badge">自定义 UA</span>' : ''}
+            </div>
             <div class="feed-url">${esc(f.url)}</div>
           </div>
         </label>
@@ -667,8 +673,10 @@
       if (!currentConfig) return;
       const name = $('new-rss-name').value.trim();
       const url = $('new-rss-url').value.trim();
+      const cookie = $('new-rss-cookie').value.trim();
+      const userAgent = $('new-rss-ua').value.trim();
       if (!url) {
-        showToast('请输入有效的 RSS 地址', true);
+        showToast('请输入有效的订阅源地址', true);
         return;
       }
       currentConfig.rss_feeds.push({
@@ -677,9 +685,13 @@
         url,
         enabled: true,
         builtin: false,
+        cookie: cookie || undefined,
+        user_agent: userAgent || undefined,
       });
       $('new-rss-name').value = '';
       $('new-rss-url').value = '';
+      $('new-rss-cookie').value = '';
+      $('new-rss-ua').value = '';
       renderRSSFeeds();
       showToast('已添加到列表，请点击“保存全部配置”生效');
     });

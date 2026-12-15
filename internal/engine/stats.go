@@ -46,6 +46,7 @@ type TorrentSnapshot struct {
 	CompletedAt     *time.Time `json:"completed_at,omitempty"`
 	LastUploadAt    time.Time  `json:"last_upload_at"`
 	Paused          bool       `json:"paused"`
+	Private         bool       `json:"private"`
 	Protected       bool       `json:"protected"`
 	ProtectReason   string     `json:"protect_reason,omitempty"`
 }

@@ -1,8 +1,13 @@
 package engine
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
 
 	"btseeder/internal/config"
 	"btseeder/internal/store"
@@ -134,5 +139,117 @@ func TestParsePeerClient(t *testing.T) {
 	}
 	if got := ParsePeerClient("Transmission 4.0.5", qb); got != "Transmission 4.0.5" {
 		t.Fatalf("extended name should take priority, got %q", got)
+	}
+}
+
+func TestNormalizeTarget(t *testing.T) {
+	// Bare 40-char hex -> v1 magnet
+	if got, ok := NormalizeTarget("0123456789ABCDEF0123456789abcdef01234567"); !ok || got != "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("hex40 failed: got=%q ok=%v", got, ok)
+	}
+	// Bare 32-char base32 -> v1 magnet
+	if got, ok := NormalizeTarget("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"); !ok || !strings.HasPrefix(got, "magnet:?xt=urn:btih:") {
+		t.Fatalf("base32 failed: got=%q ok=%v", got, ok)
+	}
+	// Bare 64-char SHA-256 hex -> BEP 52 v2 magnet
+	h64 := strings.Repeat("a", 64)
+	if got, ok := NormalizeTarget(h64); !ok || got != "magnet:?xt=urn:btmh:1220"+h64 {
+		t.Fatalf("hex64 v2 failed: got=%q ok=%v", got, ok)
+	}
+	// HTTP URL -> not magnet
+	if got, ok := NormalizeTarget("https://pt.example.org/download.php?id=1"); ok || got != "https://pt.example.org/download.php?id=1" {
+		t.Fatalf("http url failed: got=%q ok=%v", got, ok)
+	}
+}
+
+func makeTestTorrent(t *testing.T, name string, private bool, announce string) []byte {
+	t.Helper()
+	priv := private
+	info := metainfo.Info{
+		Name:        name,
+		PieceLength: 16384,
+		Length:      1024,
+		Pieces:      make([]byte, 20),
+	}
+	if private {
+		info.Private = &priv
+	}
+	infoBytes, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi := metainfo.MetaInfo{
+		Announce:  announce,
+		InfoBytes: infoBytes,
+	}
+	var buf bytes.Buffer
+	if err := mi.Write(&buf); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestPrivateTorrentSkipsPublicTrackerInjection(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.UpdateState(true, func(s *store.State) {
+		s.CachedTrackers = []string{"udp://public.tracker.one:1337/announce"}
+	})
+
+	eng, err := NewWithOptions(st, Options{DisableNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	privRaw := makeTestTorrent(t, "pt-private-file", true, "https://pt.example.org/announce?passkey=xyz")
+	pubRaw := makeTestTorrent(t, "public-iso-file", false, "https://open.example.org/announce")
+
+	privRec, err := eng.AddTorrentBytes(privRaw, "manual", "")
+	if err != nil {
+		t.Fatalf("add private torrent failed: %v", err)
+	}
+	if !privRec.Private {
+		t.Fatal("expected Private=true for private=1 torrent")
+	}
+
+	pubRec, err := eng.AddTorrentBytes(pubRaw, "manual", "")
+	if err != nil {
+		t.Fatalf("add public torrent failed: %v", err)
+	}
+	if pubRec.Private {
+		t.Fatal("expected Private=false for public torrent")
+	}
+
+	eng.InjectTrackers([]string{"udp://public.tracker.two:6969/announce"})
+
+	// Inspect underlying active torrent announce lists.
+	eng.mu.RLock()
+	privT := eng.active[privRec.InfoHash].t
+	pubT := eng.active[pubRec.InfoHash].t
+	eng.mu.RUnlock()
+
+	privMI := privT.Metainfo()
+	for _, tier := range privMI.UpvertedAnnounceList() {
+		for _, tr := range tier {
+			if strings.Contains(tr, "public.tracker") {
+				t.Fatalf("private PT torrent was polluted with public tracker: %s", tr)
+			}
+		}
+	}
+
+	pubMI := pubT.Metainfo()
+	foundInjected := false
+	for _, tier := range pubMI.UpvertedAnnounceList() {
+		for _, tr := range tier {
+			if strings.Contains(tr, "public.tracker.two") {
+				foundInjected = true
+			}
+		}
+	}
+	if !foundInjected {
+		t.Fatal("expected public torrent to receive hot-injected tracker")
 	}
 }

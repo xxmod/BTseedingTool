@@ -2,40 +2,27 @@ package rss
 
 import (
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"log/slog"
 	"net/http"
-	"regexp"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"btseeder/internal/config"
 	"btseeder/internal/engine"
 	"btseeder/internal/store"
-)
-
-var (
-	magnetRe     = regexp.MustCompile(`magnet:\?xt=urn:btih:[A-Za-z0-9]+[^\s"'<>]*`)
-	torrentURLRe = regexp.MustCompile(`https?://[^\s"'<>]+\.torrent(?:\?[^\s"'<>]*)?`)
 )
 
 // TorrentAdder abstracts the engine methods needed by the RSS fetcher.
 type TorrentAdder interface {
 	IsMonthlyTripped() (bool, string)
+	PrecheckExpectedSize(expectedBytes int64, source string) error
 	AddMagnet(magnetURI, source, feedID string) (*store.TorrentRecord, error)
-	AddTorrentURL(ctx context.Context, rawURL, source, feedID string) (*store.TorrentRecord, error)
-}
-
-// FeedItem represents a parsed torrent entry from an RSS/Atom feed.
-type FeedItem struct {
-	Title      string
-	Target     string
-	IsMagnet   bool
-	DedupeKey  string
+	AddTorrentURLWithOptions(ctx context.Context, rawURL, source, feedID string, opts engine.RequestOptions) (*store.TorrentRecord, error)
 }
 
 // SyncResult summarizes an RSS fetch run.
@@ -46,11 +33,10 @@ type SyncResult struct {
 	Errors       []string  `json:"errors,omitempty"`
 }
 
-// Fetcher periodically polls enabled RSS/Atom feeds for public torrents.
+// Fetcher periodically polls enabled RSS/Atom/JSON/HTML feeds for torrents.
 type Fetcher struct {
-	store      *store.Store
-	adder      TorrentAdder
-	httpClient *http.Client
+	store *store.Store
+	adder TorrentAdder
 
 	mu      sync.Mutex
 	syncing bool
@@ -62,19 +48,14 @@ type Fetcher struct {
 func NewFetcher(st *store.Store, adder TorrentAdder) *Fetcher {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Fetcher{
-		store: adderStore(st),
-		adder: adder,
-		httpClient: &http.Client{
-			Timeout: 25 * time.Second,
-		},
+		store:  st,
+		adder:  adder,
 		ctx:    ctx,
 		cancel: cancel,
 	}
 }
 
-func adderStore(st *store.Store) *store.Store { return st }
-
-// Start begins periodic RSS polling.
+// Start begins periodic feed polling.
 func (f *Fetcher) Start() {
 	f.wg.Add(1)
 	go func() {
@@ -109,18 +90,18 @@ func (f *Fetcher) Start() {
 	}()
 }
 
-// Stop terminates background RSS polling.
+// Stop terminates background feed polling.
 func (f *Fetcher) Stop() {
 	f.cancel()
 	f.wg.Wait()
 }
 
-// SyncNow polls all enabled RSS feeds immediately.
+// SyncNow polls all enabled feeds immediately.
 func (f *Fetcher) SyncNow(ctx context.Context) (SyncResult, error) {
 	f.mu.Lock()
 	if f.syncing {
 		f.mu.Unlock()
-		return SyncResult{}, errors.New("RSS 正在拉取中，请稍候")
+		return SyncResult{}, errors.New("订阅源正在拉取中，请稍候")
 	}
 	f.syncing = true
 	f.mu.Unlock()
@@ -161,10 +142,15 @@ func (f *Fetcher) SyncNow(ctx context.Context) (SyncResult, error) {
 			break
 		}
 
-		items, err := f.fetchFeed(ctx, feed.URL)
+		items, err := f.fetchFeed(ctx, feed)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", feed.Name, err))
 			continue
+		}
+
+		reqOpts := engine.RequestOptions{
+			Cookie:    feed.Cookie,
+			UserAgent: feed.UserAgent,
 		}
 
 		for _, item := range items {
@@ -176,17 +162,33 @@ func (f *Fetcher) SyncNow(ctx context.Context) (SyncResult, error) {
 				continue
 			}
 
+			// Fast-reject oversized items advertised in feed metadata before downloading .torrent.
+			if item.ExpectedSize > 0 {
+				if preErr := f.adder.PrecheckExpectedSize(item.ExpectedSize, "rss"); preErr != nil {
+					if errors.Is(preErr, engine.ErrTorrentTooLarge) {
+						f.markSeen(item.DedupeKey)
+						skipped++
+						continue
+					}
+					if errors.Is(preErr, engine.ErrMonthlyLimitTripped) {
+						errs = append(errs, preErr.Error())
+						stopAdding = true
+						break
+					}
+				}
+			}
+
 			var addErr error
 			if item.IsMagnet {
 				_, addErr = f.adder.AddMagnet(item.Target, "rss", feed.ID)
 			} else {
-				_, addErr = f.adder.AddTorrentURL(ctx, item.Target, "rss", feed.ID)
+				_, addErr = f.adder.AddTorrentURLWithOptions(ctx, item.Target, "rss", feed.ID, reqOpts)
 			}
 
 			if addErr == nil {
 				f.markSeen(item.DedupeKey)
 				added++
-				slog.Info("rss added torrent", "feed", feed.Name, "title", item.Title)
+				slog.Info("feed added torrent", "feed", feed.Name, "title", item.Title)
 				continue
 			}
 
@@ -202,7 +204,7 @@ func (f *Fetcher) SyncNow(ctx context.Context) (SyncResult, error) {
 				stopAdding = true
 			default:
 				skipped++
-				slog.Warn("rss item add failed", "feed", feed.Name, "title", item.Title, "err", addErr)
+				slog.Warn("feed item add failed", "feed", feed.Name, "title", item.Title, "target", SanitizeURL(item.Target), "err", addErr)
 			}
 		}
 	}
@@ -235,15 +237,45 @@ func (f *Fetcher) markSeen(key string) {
 	})
 }
 
-func (f *Fetcher) fetchFeed(ctx context.Context, rawURL string) ([]FeedItem, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+func (f *Fetcher) fetchFeed(ctx context.Context, feed config.RSSFeed) ([]FeedItem, error) {
+	origURL, err := url.Parse(feed.URL)
+	if err != nil {
+		return nil, errors.New("订阅地址格式无效")
+	}
+
+	ua := strings.TrimSpace(feed.UserAgent)
+	if ua == "" {
+		ua = "BTSeeder/1.0 (+https://github.com)"
+	}
+	cookie := strings.TrimSpace(feed.Cookie)
+
+	client := &http.Client{
+		Timeout: 25 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("重定向次数过多")
+			}
+			req.Header.Set("User-Agent", ua)
+			if cookie != "" && strings.EqualFold(req.URL.Host, origURL.Host) {
+				req.Header.Set("Cookie", cookie)
+			}
+			return nil
+		},
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feed.URL, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "BTSeeder/1.0 (+https://github.com)")
-	resp, err := f.httpClient.Do(req)
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, application/json, text/html, text/plain, */*;q=0.8")
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("请求订阅源失败")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -253,158 +285,10 @@ func (f *Fetcher) fetchFeed(ctx context.Context, rawURL string) ([]FeedItem, err
 	if err != nil {
 		return nil, err
 	}
-	return ParseFeed(data)
-}
 
-type rssDoc struct {
-	Channel struct {
-		Items []rssItem `xml:"item"`
-	} `xml:"channel"`
-}
-
-type rssItem struct {
-	Title       string `xml:"title"`
-	Link        string `xml:"link"`
-	GUID        string `xml:"guid"`
-	Description string `xml:"description"`
-	MagnetURI   string `xml:"magnetURI"`
-	Torrent     struct {
-		MagnetURI string `xml:"magnetURI"`
-	} `xml:"torrent"`
-	Enclosures []struct {
-		URL  string `xml:"url,attr"`
-		Type string `xml:"type,attr"`
-	} `xml:"enclosure"`
-}
-
-type atomDoc struct {
-	Entries []atomEntry `xml:"entry"`
-}
-
-type atomEntry struct {
-	Title   string `xml:"title"`
-	ID      string `xml:"id"`
-	Summary string `xml:"summary"`
-	Content string `xml:"content"`
-	Links   []struct {
-		Href string `xml:"href,attr"`
-		Rel  string `xml:"rel,attr"`
-		Type string `xml:"type,attr"`
-	} `xml:"link"`
-}
-
-// ParseFeed parses RSS 2.0 or Atom XML and extracts torrent URLs or magnet links.
-func ParseFeed(data []byte) ([]FeedItem, error) {
-	var rdoc rssDoc
-	if err := xml.Unmarshal(data, &rdoc); err == nil && len(rdoc.Channel.Items) > 0 {
-		out := make([]FeedItem, 0, len(rdoc.Channel.Items))
-		for _, it := range rdoc.Channel.Items {
-			target, isMag := extractFromRSSItem(it)
-			if target == "" {
-				continue
-			}
-			key := target
-			if strings.TrimSpace(it.GUID) != "" {
-				key = strings.TrimSpace(it.GUID)
-			}
-			out = append(out, FeedItem{
-				Title:     strings.TrimSpace(it.Title),
-				Target:    target,
-				IsMagnet:  isMag,
-				DedupeKey: key,
-			})
-		}
-		return out, nil
+	finalURL := feed.URL
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
 	}
-
-	var adoc atomDoc
-	if err := xml.Unmarshal(data, &adoc); err == nil && len(adoc.Entries) > 0 {
-		out := make([]FeedItem, 0, len(adoc.Entries))
-		for _, ent := range adoc.Entries {
-			target, isMag := extractFromAtomEntry(ent)
-			if target == "" {
-				continue
-			}
-			key := target
-			if strings.TrimSpace(ent.ID) != "" {
-				key = strings.TrimSpace(ent.ID)
-			}
-			out = append(out, FeedItem{
-				Title:     strings.TrimSpace(ent.Title),
-				Target:    target,
-				IsMagnet:  isMag,
-				DedupeKey: key,
-			})
-		}
-		return out, nil
-	}
-
-	return nil, errors.New("无法解析为有效的 RSS 或 Atom 订阅源")
-}
-
-func extractFromRSSItem(it rssItem) (string, bool) {
-	for _, enc := range it.Enclosures {
-		u := strings.TrimSpace(html.UnescapeString(enc.URL))
-		if u == "" {
-			continue
-		}
-		if strings.HasPrefix(u, "magnet:") {
-			return u, true
-		}
-		if strings.Contains(strings.ToLower(enc.Type), "bittorrent") || strings.Contains(strings.ToLower(u), ".torrent") {
-			return u, false
-		}
-	}
-	for _, m := range []string{it.MagnetURI, it.Torrent.MagnetURI} {
-		m = strings.TrimSpace(html.UnescapeString(m))
-		if strings.HasPrefix(m, "magnet:") {
-			return m, true
-		}
-	}
-	link := strings.TrimSpace(html.UnescapeString(it.Link))
-	if strings.HasPrefix(link, "magnet:") {
-		return link, true
-	}
-	if looksLikeTorrentURL(link) {
-		return link, false
-	}
-	desc := html.UnescapeString(it.Description)
-	if m := magnetRe.FindString(desc); m != "" {
-		return m, true
-	}
-	if u := torrentURLRe.FindString(desc); u != "" {
-		return u, false
-	}
-	return "", false
-}
-
-func extractFromAtomEntry(ent atomEntry) (string, bool) {
-	for _, l := range ent.Links {
-		u := strings.TrimSpace(html.UnescapeString(l.Href))
-		if u == "" {
-			continue
-		}
-		if strings.HasPrefix(u, "magnet:") {
-			return u, true
-		}
-		if strings.Contains(strings.ToLower(l.Type), "bittorrent") || looksLikeTorrentURL(u) {
-			return u, false
-		}
-	}
-	body := html.UnescapeString(ent.Summary + " " + ent.Content)
-	if m := magnetRe.FindString(body); m != "" {
-		return m, true
-	}
-	if u := torrentURLRe.FindString(body); u != "" {
-		return u, false
-	}
-	return "", false
-}
-
-func looksLikeTorrentURL(u string) bool {
-	lu := strings.ToLower(u)
-	if !strings.HasPrefix(lu, "http://") && !strings.HasPrefix(lu, "https://") {
-		return false
-	}
-	return strings.Contains(lu, ".torrent") || strings.Contains(lu, "download.php")
+	return ParseSource(data, resp.Header.Get("Content-Type"), finalURL)
 }

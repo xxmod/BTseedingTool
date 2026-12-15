@@ -8,8 +8,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -230,15 +232,66 @@ func (e *Engine) IsMonthlyTripped() (bool, string) {
 	return tripped, reason
 }
 
-// InjectTrackers hot-injects trackers into all currently active torrents.
+var (
+	hex40Re  = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	hex64Re  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	base32Re = regexp.MustCompile(`^[A-Z2-7a-z]{32}$`)
+)
+
+// RequestOptions carries optional HTTP headers (e.g. PT site Cookie/User-Agent) for downloading .torrent files.
+type RequestOptions struct {
+	Cookie    string
+	UserAgent string
+}
+
+// NormalizeTarget converts magnet URIs, bare v1/v2 infohashes (hex40, base32, hex64) or HTTP URLs into a canonical target.
+func NormalizeTarget(raw string) (target string, isMagnet bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "magnet:") {
+		return s, true
+	}
+	if hex40Re.MatchString(s) {
+		return "magnet:?xt=urn:btih:" + strings.ToLower(s), true
+	}
+	if base32Re.MatchString(s) {
+		return "magnet:?xt=urn:btih:" + strings.ToUpper(s), true
+	}
+	if hex64Re.MatchString(s) {
+		return "magnet:?xt=urn:btmh:1220" + strings.ToLower(s), true
+	}
+	return s, false
+}
+
+// InjectTrackers hot-injects trackers into all currently active NON-PRIVATE torrents.
+// Private (PT, BEP 27 private=1) torrents are strictly skipped to avoid tracker rule violations.
 func (e *Engine) InjectTrackers(trackers []string) {
 	tiers := trackersToTiers(trackers)
 	if len(tiers) == 0 {
 		return
 	}
+
+	privateSet := make(map[string]bool)
+	e.store.ReadState(func(st *store.State) {
+		for ih, r := range st.Torrents {
+			if r.Private {
+				privateSet[ih] = true
+			}
+		}
+	})
+
 	e.mu.RLock()
 	torrents := make([]*torrent.Torrent, 0, len(e.active))
-	for _, rt := range e.active {
+	for ih, rt := range e.active {
+		if privateSet[ih] {
+			continue
+		}
+		if rt.t != nil && isPrivateMetaInfo(rt.t.Info()) {
+			continue
+		}
 		torrents = append(torrents, rt.t)
 	}
 	e.mu.RUnlock()
@@ -286,6 +339,7 @@ func (e *Engine) AddTorrentBytes(raw []byte, source, feedID string) (*store.Torr
 	ih := strings.ToLower(mi.HashInfoBytes().HexString())
 	name := info.BestName()
 	totalSize := info.TotalLength()
+	isPriv := isPrivateMetaInfo(&info)
 
 	if err := e.preAddChecks(ih, totalSize, source); err != nil {
 		return nil, err
@@ -305,6 +359,7 @@ func (e *Engine) AddTorrentBytes(raw []byte, source, feedID string) (*store.Torr
 		TorrentFile:  torrentFile,
 		AddedAt:      now,
 		LastUploadAt: now,
+		Private:      isPriv,
 		TotalSize:    totalSize,
 	}
 
@@ -324,37 +379,125 @@ func (e *Engine) AddTorrentBytes(raw []byte, source, feedID string) (*store.Torr
 	return &cp, nil
 }
 
+// PrecheckExpectedSize validates an advertised feed item size before downloading its .torrent file.
+func (e *Engine) PrecheckExpectedSize(expectedBytes int64, source string) error {
+	if expectedBytes <= 0 {
+		return nil
+	}
+	cfg := e.store.Config()
+	if source == "rss" {
+		if tripped, _ := e.IsMonthlyTripped(); tripped {
+			return ErrMonthlyLimitTripped
+		}
+		if cfg.MaxTorrentSizeGB > 0 && expectedBytes > int64(cfg.MaxTorrentSizeGB*bytesPerGB) {
+			return ErrTorrentTooLarge
+		}
+		if cfg.MaxDiskGB > 0 && expectedBytes > int64(cfg.MaxDiskGB*bytesPerGB) {
+			return ErrTorrentTooLarge
+		}
+	}
+	return nil
+}
+
 // AddTorrentURL downloads a .torrent file from HTTP(S) and adds it.
 func (e *Engine) AddTorrentURL(ctx context.Context, rawURL, source, feedID string) (*store.TorrentRecord, error) {
+	return e.AddTorrentURLWithOptions(ctx, rawURL, source, feedID, RequestOptions{})
+}
+
+// AddTorrentURLWithOptions downloads a .torrent file with optional Cookie/User-Agent headers and handles magnet redirects.
+func (e *Engine) AddTorrentURLWithOptions(ctx context.Context, rawURL, source, feedID string, opts RequestOptions) (*store.TorrentRecord, error) {
+	parsedOrig, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("无效的种子地址: %w", err)
+	}
+	ua := strings.TrimSpace(opts.UserAgent)
+	if ua == "" {
+		ua = "BTSeeder/1.0"
+	}
+	cookie := strings.TrimSpace(opts.Cookie)
+
+	var redirectedMagnet string
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if strings.EqualFold(req.URL.Scheme, "magnet") {
+				redirectedMagnet = req.URL.String()
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= 10 {
+				return errors.New("重定向次数过多")
+			}
+			req.Header.Set("User-Agent", ua)
+			if cookie != "" && strings.EqualFold(req.URL.Host, parsedOrig.Host) {
+				req.Header.Set("Cookie", cookie)
+			}
+			return nil
+		},
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "BTSeeder/1.0")
-	resp, err := e.httpClient.Do(req)
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "application/x-bittorrent, */*;q=0.8")
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+
+	if redirectedMagnet != "" {
+		return e.AddMagnet(redirectedMagnet, source, feedID)
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if loc := strings.TrimSpace(resp.Header.Get("Location")); strings.HasPrefix(strings.ToLower(loc), "magnet:") {
+			return e.AddMagnet(loc, source, feedID)
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("下载种子失败: HTTP %d", resp.StatusCode)
 	}
+
 	// Limit .torrent metadata download to 10 MiB.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
 		return nil, err
 	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != 'd' {
+		if strings.HasPrefix(strings.ToLower(string(trimmed)), "magnet:") {
+			return e.AddMagnet(string(trimmed), source, feedID)
+		}
+		return nil, errors.New("下载内容不是有效的 .torrent 文件（站点可能返回了登录页或限流页，请检查 Cookie/Passkey）")
+	}
 	return e.AddTorrentBytes(data, source, feedID)
 }
 
-// AddMagnet adds a torrent from a magnet URI.
+// AddMagnet adds a torrent from a v1, v2 (BEP 52), hybrid magnet URI, or bare infohash.
 func (e *Engine) AddMagnet(magnetURI, source, feedID string) (*store.TorrentRecord, error) {
-	magnetURI = strings.TrimSpace(magnetURI)
-	m, err := metainfo.ParseMagnetUri(magnetURI)
+	norm, isMag := NormalizeTarget(magnetURI)
+	if !isMag {
+		return nil, errors.New("无效的磁力链接或 InfoHash")
+	}
+	m, err := metainfo.ParseMagnetV2Uri(norm)
 	if err != nil {
 		return nil, fmt.Errorf("无效的磁力链接: %w", err)
 	}
-	ih := strings.ToLower(m.InfoHash.HexString())
+
+	var ih string
+	switch {
+	case m.InfoHash.Ok:
+		ih = strings.ToLower(m.InfoHash.Value.HexString())
+	case m.V2InfoHash.Ok:
+		ih = strings.ToLower(m.V2InfoHash.Value.HexString())
+	default:
+		return nil, errors.New("磁力链接中缺少有效的 InfoHash")
+	}
 
 	if err := e.preAddChecks(ih, 0, source); err != nil {
 		return nil, err
@@ -371,7 +514,7 @@ func (e *Engine) AddMagnet(magnetURI, source, feedID string) (*store.TorrentReco
 		Name:         name,
 		Source:       source,
 		FeedID:       feedID,
-		MagnetURI:    magnetURI,
+		MagnetURI:    norm,
 		AddedAt:      now,
 		LastUploadAt: now,
 	}
@@ -622,7 +765,9 @@ func (e *Engine) startTorrentRecord(rec *store.TorrentRecord) error {
 			return err
 		}
 		e.registerActive(rec.InfoHash, t)
-		e.injectCachedTrackers(t)
+		if !rec.Private {
+			e.injectCachedTrackers(t)
+		}
 		go e.waitMagnetInfo(rec.InfoHash, rec.Source, t)
 		return nil
 	}
@@ -636,9 +781,16 @@ func (e *Engine) startFromMetaInfo(mi *metainfo.MetaInfo, rec *store.TorrentReco
 		return err
 	}
 	e.registerActive(rec.InfoHash, t)
-	e.injectCachedTrackers(t)
+	info, _ := mi.UnmarshalInfo()
+	if !rec.Private && !isPrivateMetaInfo(&info) {
+		e.injectCachedTrackers(t)
+	}
 	t.DownloadAll()
 	return nil
+}
+
+func isPrivateMetaInfo(info *metainfo.Info) bool {
+	return info != nil && info.Private != nil && *info.Private
 }
 
 func (e *Engine) registerActive(ih string, t *torrent.Torrent) {
@@ -736,6 +888,9 @@ func (e *Engine) waitMagnetInfo(ih, source string, t *torrent.Torrent) {
 			r.Name = info.BestName()
 			r.TotalSize = totalSize
 			r.TorrentFile = torrentPath
+			if isPrivateMetaInfo(info) {
+				r.Private = true
+			}
 		}
 	})
 
@@ -1134,6 +1289,7 @@ func (e *Engine) Torrents() []TorrentSnapshot {
 				CompletedAt:     r.CompletedAt,
 				LastUploadAt:    r.LastUploadAt,
 				Paused:          r.Paused,
+				Private:         r.Private,
 			}
 
 			evictable, reason := IsEvictable(r, cfg, now)

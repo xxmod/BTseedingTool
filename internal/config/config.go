@@ -19,13 +19,15 @@ type TrackerPreset struct {
 	Enabled bool     `json:"enabled"`
 }
 
-// RSSFeed defines an RSS/Atom source for automatically fetching public torrents.
+// RSSFeed defines an RSS/Atom/JSON/HTML source for automatically fetching public or PT torrents.
 type RSSFeed struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	URL     string `json:"url"`
-	Enabled bool   `json:"enabled"`
-	Builtin bool   `json:"builtin"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Enabled   bool   `json:"enabled"`
+	Builtin   bool   `json:"builtin"`
+	Cookie    string `json:"cookie,omitempty"`
+	UserAgent string `json:"user_agent,omitempty"`
 }
 
 // Config holds all runtime and persistent user-configurable settings.
