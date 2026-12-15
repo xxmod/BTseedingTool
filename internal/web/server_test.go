@@ -167,3 +167,50 @@ func TestAPIModeAuthAndDisabledWebUI(t *testing.T) {
 		t.Fatalf("expected 200 on /api/overview with X-API-Key, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestTLSPrepareAndStatusEndpoints(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.Config()
+	cfg.TLSEnabled = true
+	cfg.TLSAutoSelfSigned = true
+	cfg.TLSHosts = []string{"203.0.113.10"}
+	if err := st.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	authMgr := auth.NewManager(st)
+	apiKey, err := authMgr.EnsureAPIKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.NewWithOptions(st, engine.Options{DisableNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	srv := NewServerWithOptions(st, authMgr, eng, tracker.NewManager(st, eng), rss.NewFetcher(st, eng), ServerOptions{APIMode: true})
+	info, err := srv.PrepareTLS()
+	if err != nil || info == nil || !info.SelfSigned {
+		t.Fatalf("PrepareTLS failed: info=%+v err=%v", info, err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/tls/status", nil)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active":true`) {
+		t.Fatalf("expected active TLS status, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	reqRegen := httptest.NewRequest(http.MethodPost, "/api/tls/regenerate", nil)
+	reqRegen.Header.Set("Authorization", "Bearer "+apiKey)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, reqRegen)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"generated":true`) {
+		t.Fatalf("regenerate failed: %d %s", rec.Code, rec.Body.String())
+	}
+}

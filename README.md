@@ -38,15 +38,20 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H=windowsg
 | `-password` | `BT_PASSWORD` | 自动生成 | 单机模式 Web 登录密码 |
 | `--api-mode` | `BT_API_MODE` | `false` | 启用纯 API 节点模式：关闭本地 Web 控制台并自动生成 API 密钥 |
 | `--api-key` | `BT_API_KEY` | 自动生成 | 指定或重置 `--api-mode` 的 API 密钥 |
+| `--tls` | `BT_TLS` | `false` | 启用 HTTPS（未提供自定义证书时自动生成 100 年自签名证书） |
+| `--tls-self-signed` | `BT_TLS_SELF_SIGNED` | `false` | 启用 HTTPS 并自动配置 100 年自签名证书（保存于 `<data>/certs/`） |
+| `--tls-cert` | `BT_TLS_CERT` | 空 | 自定义 HTTPS 证书 PEM 路径（如 `fullchain.pem`） |
+| `--tls-key` | `BT_TLS_KEY` | 空 | 自定义 HTTPS 私钥 PEM 路径（如 `privkey.pem`） |
+| `--tls-hosts` | `BT_TLS_HOSTS` | 自动探测 | 100 年自签名证书额外 SAN 域名/IP（逗号分隔，如 `1.2.3.4,bt.example.com`） |
 
-### 多服务器部署（`--api-mode` + Windows 桌面管理端）
+### 多服务器部署（`--api-mode` + HTTPS 100年自签 + Windows 桌面管理端）
 
-1. 在各台远端 VPS 上启动节点：
+1. 在各台远端 VPS 上启动节点（推荐开启 `--tls-self-signed` 加密公网 API 通信）：
    ```bash
-   ./btseeder --api-mode -listen :8080 -bt-port 51413
+   ./btseeder --api-mode --tls-self-signed -listen :8443 -bt-port 51413
    ```
-   首次启动会在控制台打印一次自动生成的 `API 密钥`（仅以 SHA-256 哈希落盘）。
-2. 在 Windows 本地直接双击运行 `btseeder-manager.exe`（基于系统内置 WebView2，无需打开浏览器），点击「添加服务器」，填入各台 VPS 的地址端口（如 `1.2.3.4:8080`）与对应 API 密钥即可集中监控和管理。
+   首次启动会在控制台打印自动生成的 `API 密钥` 以及 100 年自签名证书的 SHA-256 指纹与到期时间（证书保存在 `<data>/certs/` 并自动复用）。
+2. 在 Windows 本地直接双击运行 `btseeder-manager.exe`（基于系统内置 WebView2，无需打开浏览器），点击「添加服务器」，填入 `https://<VPS_IP>:8443`、勾选「跳过 HTTPS 自签证书校验」并填入 API 密钥即可安全集中管理。
 
 首次启动若未设置密码，程序会自动生成 16 位随机密码并在终端打印一次；登录 Web 端后可在「设置 -> 修改登录密码」中修改。
 

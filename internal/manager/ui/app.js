@@ -500,13 +500,15 @@
   async function loadNodeSettings() {
     if (!selectedNodeId) return;
     try {
-      const [cfg, trk] = await Promise.all([
+      const [cfg, trk, tlsSt] = await Promise.all([
         api('GET', proxyPath('api/config')),
         api('GET', proxyPath('api/trackers')),
+        api('GET', proxyPath('api/tls/status')).catch(() => null),
       ]);
       currentNodeConfig = cfg;
       fillSettingsForm(cfg);
       renderEffectiveTrackers(trk);
+      renderTLSStatus(tlsSt);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -539,8 +541,35 @@
     $('cfg-rss-min-seeders').value = cfg.rss_min_seeders || 0;
     $('cfg-rss-min-leechers').value = cfg.rss_min_leechers || 0;
     $('cfg-rss-max-seeders').value = cfg.rss_max_seeders || 0;
+    $('cfg-tls-enabled').checked = !!cfg.tls_enabled;
+    $('cfg-tls-self-signed').checked = !!cfg.tls_auto_self_signed;
+    $('cfg-tls-cert').value = cfg.tls_cert_file || '';
+    $('cfg-tls-key').value = cfg.tls_key_file || '';
+    $('cfg-tls-hosts').value = (cfg.tls_hosts || []).join(', ');
+    syncTLSInputsUI();
     renderTrackerPresets();
     renderRSSFeeds();
+  }
+
+  function syncTLSInputsUI() {
+    const selfSigned = $('cfg-tls-self-signed').checked;
+    $('cfg-tls-cert').disabled = selfSigned;
+    $('cfg-tls-key').disabled = selfSigned;
+  }
+
+  function renderTLSStatus(st) {
+    const sub = $('tls-status-sub');
+    const meta = $('tls-cert-meta');
+    if (!st) return;
+    let statusText = st.active ? '该节点当前以 HTTPS 运行' : '该节点当前以 HTTP 运行';
+    if (st.restart_required) statusText += '（配置已变更，重启远端进程后生效）';
+    sub.textContent = `${statusText} · 支持自定义 PEM 证书或 100 年自签名证书。`;
+    if (st.cert) {
+      const kind = st.cert.self_signed ? '100年自签名证书' : '自定义证书';
+      meta.textContent = `${kind} · 有效期至 ${fmtDate(st.cert.not_after)} · SHA-256: ${st.cert.fingerprint}`;
+    } else {
+      meta.textContent = '远端尚未生成本地自签名证书';
+    }
   }
 
   function renderTrackerPresets() {
@@ -644,11 +673,18 @@
       rss_min_leechers: Number($('cfg-rss-min-leechers').value) || 0,
       rss_max_seeders: Number($('cfg-rss-max-seeders').value) || 0,
       rss_feeds: feeds,
+      tls_enabled: $('cfg-tls-enabled').checked,
+      tls_auto_self_signed: $('cfg-tls-self-signed').checked,
+      tls_cert_file: $('cfg-tls-cert').value.trim(),
+      tls_key_file: $('cfg-tls-key').value.trim(),
+      tls_hosts: $('cfg-tls-hosts').value.split(/[,，\r\n]+/).map((s) => s.trim()).filter(Boolean),
     };
     try {
       currentNodeConfig = await api('PUT', proxyPath('api/config'), payload);
       fillSettingsForm(currentNodeConfig);
-      showToast('节点配置已保存并立即生效');
+      const tlsSt = await api('GET', proxyPath('api/tls/status')).catch(() => null);
+      renderTLSStatus(tlsSt);
+      showToast(tlsSt && tlsSt.restart_required ? '配置已保存（HTTPS 变更需重启远端节点生效，并记得将节点地址改为 https://）' : '节点配置已保存并立即生效');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -898,6 +934,19 @@
     $('peer-search').addEventListener('input', renderPeers);
 
     $('cfg-global-pt').addEventListener('change', syncPTModeUI);
+    $('cfg-tls-self-signed').addEventListener('change', syncTLSInputsUI);
+    $('cfg-regen-cert').addEventListener('click', async (e) => {
+      if (!selectedNodeId) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await api('POST', proxyPath('api/tls/regenerate'));
+        const tlsSt = await api('GET', proxyPath('api/tls/status')).catch(() => null);
+        renderTLSStatus(tlsSt);
+        showToast('已在远端生成新的 100 年自签名证书（重启远端节点后生效）');
+      } catch (err) { showToast(err.message, true); }
+      finally { btn.disabled = false; }
+    });
 
     $('add-rss-btn').addEventListener('click', () => {
       if (!currentNodeConfig) return;

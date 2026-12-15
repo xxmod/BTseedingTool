@@ -433,6 +433,44 @@
             </div>
           </div>
 
+          <!-- HTTPS / TLS -->
+          <div class="card panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">HTTPS 证书配置</h2>
+                <p class="panel-sub" id="tls-status-sub">支持自定义 PEM 证书或自动生成 100 年有效期自签名证书（保存后重启服务生效）。</p>
+              </div>
+              <button type="button" id="cfg-regen-cert" class="btn btn-sm">生成/重置 100 年自签名证书</button>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="check-inline">
+                  <input id="cfg-tls-enabled" type="checkbox">
+                  <span>启用 HTTPS (TLS 1.2+)</span>
+                </label>
+              </div>
+              <div class="field">
+                <label class="check-inline">
+                  <input id="cfg-tls-self-signed" type="checkbox">
+                  <span>自动配置 100 年自签名证书</span>
+                </label>
+              </div>
+              <div class="field">
+                <label class="field-label" for="cfg-tls-cert">自定义证书文件路径 (PEM，自签模式可留空)</label>
+                <input id="cfg-tls-cert" type="text" class="input" placeholder="/etc/letsencrypt/live/.../fullchain.pem">
+              </div>
+              <div class="field">
+                <label class="field-label" for="cfg-tls-key">自定义私钥文件路径 (PEM，自签模式可留空)</label>
+                <input id="cfg-tls-key" type="text" class="input" placeholder="/etc/letsencrypt/live/.../privkey.pem">
+              </div>
+            </div>
+            <div class="field" style="margin-top:10px;">
+              <label class="field-label" for="cfg-tls-hosts">自签名证书额外 SAN 域名/IP（逗号分隔，留空自动包含本机 IP）</label>
+              <input id="cfg-tls-hosts" type="text" class="input" placeholder="例如：1.2.3.4, bt.example.com">
+            </div>
+            <div id="tls-cert-meta" class="card-meta"></div>
+          </div>
+
           <div class="save-bar">
             <button type="submit" class="btn btn-primary">保存全部配置</button>
           </div>

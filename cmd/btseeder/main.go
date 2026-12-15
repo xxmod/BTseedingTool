@@ -28,6 +28,11 @@ func main() {
 	defaultPassword := os.Getenv("BT_PASSWORD")
 	defaultAPIKey := os.Getenv("BT_API_KEY")
 	defaultAPIMode := envBool("BT_API_MODE")
+	defaultTLS := envBool("BT_TLS")
+	defaultTLSSelfSigned := envBool("BT_TLS_SELF_SIGNED")
+	defaultTLSCert := os.Getenv("BT_TLS_CERT")
+	defaultTLSKey := os.Getenv("BT_TLS_KEY")
+	defaultTLSHosts := os.Getenv("BT_TLS_HOSTS")
 	defaultBTPort := 0
 	if p, err := strconv.Atoi(os.Getenv("BT_PORT")); err == nil && p > 0 {
 		defaultBTPort = p
@@ -39,6 +44,11 @@ func main() {
 	password := flag.String("password", defaultPassword, "设置/重置 Web 管理端登录密码（环境变量 BT_PASSWORD）")
 	apiMode := flag.Bool("api-mode", defaultAPIMode, "仅以 API 模式运行：关闭本地 Web 控制台并自动生成 API 密钥（环境变量 BT_API_MODE）")
 	apiKey := flag.String("api-key", defaultAPIKey, "设置/重置 API 密钥（环境变量 BT_API_KEY）")
+	tlsEnable := flag.Bool("tls", defaultTLS, "启用 HTTPS（未指定自定义证书时自动生成 100 年自签名证书，环境变量 BT_TLS）")
+	tlsSelfSigned := flag.Bool("tls-self-signed", defaultTLSSelfSigned, "启用 HTTPS 并自动配置 100 年自签名证书（环境变量 BT_TLS_SELF_SIGNED）")
+	tlsCert := flag.String("tls-cert", defaultTLSCert, "自定义 HTTPS 证书 PEM 路径（环境变量 BT_TLS_CERT）")
+	tlsKey := flag.String("tls-key", defaultTLSKey, "自定义 HTTPS 私钥 PEM 路径（环境变量 BT_TLS_KEY）")
+	tlsHosts := flag.String("tls-hosts", defaultTLSHosts, "100 年自签名证书额外 SAN 域名/IP，逗号分隔（环境变量 BT_TLS_HOSTS）")
 	flag.Parse()
 
 	st, err := store.Open(*dataDir)
@@ -47,7 +57,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Apply CLI/env overrides to listen address / BT port if provided.
+	// Apply CLI/env overrides to listen address / BT port / TLS settings if provided.
 	cfg := st.Config()
 	changed := false
 	if *listenAddr != "" && *listenAddr != cfg.ListenAddr {
@@ -56,6 +66,33 @@ func main() {
 	}
 	if *btPort > 0 && *btPort != cfg.BTListenPort {
 		cfg.BTListenPort = *btPort
+		changed = true
+	}
+	if strings.TrimSpace(*tlsHosts) != "" {
+		var hosts []string
+		for _, h := range strings.Split(*tlsHosts, ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				hosts = append(hosts, h)
+			}
+		}
+		cfg.TLSHosts = hosts
+		changed = true
+	}
+	if strings.TrimSpace(*tlsCert) != "" || strings.TrimSpace(*tlsKey) != "" {
+		cfg.TLSEnabled = true
+		cfg.TLSAutoSelfSigned = false
+		cfg.TLSCertFile = strings.TrimSpace(*tlsCert)
+		cfg.TLSKeyFile = strings.TrimSpace(*tlsKey)
+		changed = true
+	} else if *tlsSelfSigned {
+		cfg.TLSEnabled = true
+		cfg.TLSAutoSelfSigned = true
+		changed = true
+	} else if *tlsEnable {
+		cfg.TLSEnabled = true
+		if cfg.TLSCertFile == "" && cfg.TLSKeyFile == "" {
+			cfg.TLSAutoSelfSigned = true
+		}
 		changed = true
 	}
 	if changed {
@@ -119,14 +156,38 @@ func main() {
 		APIMode: *apiMode,
 	})
 
+	certInfo, err := srv.PrepareTLS()
+	if err != nil {
+		slog.Error("初始化 HTTPS 证书失败", "err", err)
+		os.Exit(1)
+	}
+	if certInfo != nil {
+		certKind := "自定义证书"
+		if certInfo.SelfSigned {
+			certKind = "100年自签名证书"
+		}
+		slog.Info("HTTPS 已启用",
+			"type", certKind,
+			"generated", certInfo.Generated,
+			"cert", certInfo.CertPath,
+			"expires", certInfo.NotAfter.Format("2006-01-02"),
+			"sha256", certInfo.Fingerprint,
+		)
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		mode := "web"
 		if *apiMode {
 			mode = "api"
 		}
+		scheme := "http"
+		if certInfo != nil {
+			scheme = "https"
+		}
 		slog.Info("BTSeeder 启动完成",
 			"mode", mode,
+			"scheme", scheme,
 			"listen", cfg.ListenAddr,
 			"bt_port", cfg.BTListenPort,
 			"data_dir", st.DataDir(),

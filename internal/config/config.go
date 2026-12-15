@@ -37,6 +37,13 @@ type Config struct {
 	BTListenPort int    `json:"bt_listen_port"`
 	DownloadDir  string `json:"download_dir"`
 
+	// HTTPS / TLS configuration.
+	TLSEnabled        bool     `json:"tls_enabled,omitempty"`
+	TLSAutoSelfSigned bool     `json:"tls_auto_self_signed,omitempty"`
+	TLSCertFile       string   `json:"tls_cert_file,omitempty"`
+	TLSKeyFile        string   `json:"tls_key_file,omitempty"`
+	TLSHosts          []string `json:"tls_hosts,omitempty"`
+
 	// Speed limits in KB/s (0 = unlimited).
 	UploadLimitKB   int64 `json:"upload_limit_kb"`
 	DownloadLimitKB int64 `json:"download_limit_kb"`
@@ -169,6 +176,7 @@ func Default(dataDir string) Config {
 		ListenAddr:             ":8080",
 		BTListenPort:           51413,
 		DownloadDir:            filepath.Join(dataDir, "downloads"),
+		TLSHosts:               []string{},
 		UploadLimitKB:          0,
 		DownloadLimitKB:        0,
 		MaxDiskGB:              40,
@@ -275,6 +283,16 @@ func (c *Config) Normalize(dataDir string) error {
 	// Clean whitespace from string slices.
 	c.CustomTrackerURLs = cleanStringSlice(c.CustomTrackerURLs)
 	c.ManualTrackers = cleanStringSlice(c.ManualTrackers)
+	c.TLSHosts = cleanStringSlice(c.TLSHosts)
+	c.TLSCertFile = strings.TrimSpace(c.TLSCertFile)
+	c.TLSKeyFile = strings.TrimSpace(c.TLSKeyFile)
+	if c.TLSEnabled && !c.TLSAutoSelfSigned && (c.TLSCertFile == "" || c.TLSKeyFile == "") {
+		if c.TLSCertFile == "" && c.TLSKeyFile == "" {
+			c.TLSAutoSelfSigned = true
+		} else {
+			return errors.New("自定义 HTTPS 证书需同时填写证书路径与私钥路径")
+		}
+	}
 	return nil
 }
 

@@ -2,12 +2,15 @@ package web
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"net/http"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"btseeder/internal/auth"
@@ -15,6 +18,7 @@ import (
 	"btseeder/internal/engine"
 	"btseeder/internal/rss"
 	"btseeder/internal/store"
+	"btseeder/internal/tlsutil"
 	"btseeder/internal/tracker"
 	"btseeder/internal/web/static"
 )
@@ -26,13 +30,16 @@ type ServerOptions struct {
 
 // Server serves the embedded Web UI (unless APIMode is enabled) and authenticated JSON API.
 type Server struct {
-	store   *store.Store
-	auth    *auth.Manager
-	engine  *engine.Engine
-	tracker *tracker.Manager
-	rss     *rss.Fetcher
-	apiMode bool
-	httpSrv *http.Server
+	store     *store.Store
+	auth      *auth.Manager
+	engine    *engine.Engine
+	tracker   *tracker.Manager
+	rss       *rss.Fetcher
+	apiMode   bool
+	httpSrv   *http.Server
+	tlsMu     sync.RWMutex
+	tlsActive bool
+	certInfo  *tlsutil.CertInfo
 }
 
 func NewServer(st *store.Store, authMgr *auth.Manager, eng *engine.Engine, trk *tracker.Manager, rssFetcher *rss.Fetcher) *Server {
@@ -84,6 +91,8 @@ func NewServerWithOptions(st *store.Store, authMgr *auth.Manager, eng *engine.En
 	mux.HandleFunc("POST /api/trackers/sync", s.requireAuth(s.handleSyncTrackers))
 	mux.HandleFunc("POST /api/rss/sync", s.requireAuth(s.handleSyncRSS))
 	mux.HandleFunc("POST /api/monthly/reset", s.requireAuth(s.handleResetMonthly))
+	mux.HandleFunc("GET /api/tls/status", s.requireAuth(s.handleTLSStatus))
+	mux.HandleFunc("POST /api/tls/regenerate", s.requireAuth(s.handleTLSRegenerate))
 
 	// Embedded static UI (disabled in --api-mode)
 	if opts.APIMode {
@@ -124,7 +133,44 @@ func NewServerWithOptions(st *store.Store, authMgr *auth.Manager, eng *engine.En
 	return s
 }
 
+// PrepareTLS resolves or generates the configured HTTPS certificate before listening.
+func (s *Server) PrepareTLS() (*tlsutil.CertInfo, error) {
+	cfg := s.store.Config()
+	if !cfg.TLSEnabled {
+		return nil, nil
+	}
+	info, err := tlsutil.ResolveCert(s.store.DataDir(), cfg.TLSAutoSelfSigned, cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSHosts)
+	if err != nil {
+		return nil, err
+	}
+	s.tlsMu.Lock()
+	s.tlsActive = true
+	cp := info
+	s.certInfo = &cp
+	s.tlsMu.Unlock()
+	s.httpSrv.TLSConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}
+	return &cp, nil
+}
+
 func (s *Server) Start() error {
+	s.tlsMu.RLock()
+	active := s.tlsActive
+	info := s.certInfo
+	s.tlsMu.RUnlock()
+
+	if !active && s.store.Config().TLSEnabled {
+		var err error
+		info, err = s.PrepareTLS()
+		if err != nil {
+			return err
+		}
+		active = info != nil
+	}
+	if active && info != nil {
+		return s.httpSrv.ListenAndServeTLS(info.CertPath, info.KeyPath)
+	}
 	return s.httpSrv.ListenAndServe()
 }
 
@@ -414,6 +460,42 @@ func (s *Server) handleResetMonthly(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleTLSStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Config()
+	s.tlsMu.RLock()
+	active := s.tlsActive
+	info := s.certInfo
+	s.tlsMu.RUnlock()
+
+	// If not currently running TLS, still check if a self-signed cert already exists on disk.
+	if info == nil {
+		certPath := filepath.Join(s.store.DataDir(), "certs", "selfsigned.crt")
+		keyPath := filepath.Join(s.store.DataDir(), "certs", "selfsigned.key")
+		if inspected, err := tlsutil.InspectCertPair(certPath, keyPath, true); err == nil {
+			info = &inspected
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active":           active,
+		"configured":       cfg.TLSEnabled,
+		"restart_required": active != cfg.TLSEnabled,
+		"cert":             info,
+	})
+}
+
+func (s *Server) handleTLSRegenerate(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Config()
+	certPath := filepath.Join(s.store.DataDir(), "certs", "selfsigned.crt")
+	keyPath := filepath.Join(s.store.DataDir(), "certs", "selfsigned.key")
+	info, err := tlsutil.EnsureSelfSigned(certPath, keyPath, cfg.TLSHosts, true)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 func decodeJSON(r *http.Request, dst any) error {

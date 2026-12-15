@@ -271,6 +271,7 @@ func cloneConfig(c config.Config) config.Config {
 	}
 	out.CustomTrackerURLs = append([]string(nil), c.CustomTrackerURLs...)
 	out.ManualTrackers = append([]string(nil), c.ManualTrackers...)
+	out.TLSHosts = append([]string(nil), c.TLSHosts...)
 	if c.RSSFeeds != nil {
 		out.RSSFeeds = make([]config.RSSFeed, len(c.RSSFeeds))
 		copy(out.RSSFeeds, c.RSSFeeds)
