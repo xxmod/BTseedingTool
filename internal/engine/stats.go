@@ -11,19 +11,20 @@ type SpeedPoint struct {
 	DownSpeed int64 `json:"down"`
 }
 
-// PeerSnapshot describes a single connected BitTorrent peer.
+// PeerSnapshot describes a single connected BitTorrent peer reported natively by Transmission.
 type PeerSnapshot struct {
 	Key           string  `json:"key"`
 	RemoteAddr    string  `json:"remote_addr"`
 	Client        string  `json:"client"`
-	Network       string  `json:"network"`
+	Network       string  `json:"network"` // "uTP" or "TCP"
 	TorrentHash   string  `json:"torrent_hash"`
 	TorrentName   string  `json:"torrent_name"`
 	UploadSpeed   int64   `json:"upload_speed"`
 	DownloadSpeed int64   `json:"download_speed"`
-	Uploaded      int64   `json:"uploaded"`
-	Downloaded    int64   `json:"downloaded"`
 	Progress      float64 `json:"progress"`
+	Flags         string  `json:"flags"`
+	Encrypted     bool    `json:"encrypted"`
+	Incoming      bool    `json:"incoming"`
 }
 
 // TorrentSnapshot is the API view of a managed torrent.
@@ -89,5 +90,9 @@ type OverviewSnapshot struct {
 	TrackerLastError string          `json:"tracker_last_error,omitempty"`
 	RSSLastSync      time.Time       `json:"rss_last_sync"`
 	RSSLastError     string          `json:"rss_last_error,omitempty"`
+	BackendMode      string          `json:"backend_mode"`
+	BackendVersion   string          `json:"backend_version,omitempty"`
+	BackendOnline    bool            `json:"backend_online"`
+	BackendError     string          `json:"backend_error,omitempty"`
 	UptimeSec        int64           `json:"uptime_sec"`
 }

@@ -11,6 +11,8 @@
   let pollTimer = null;
   let clusterTimer = null;
   let toastTimer = null;
+  const selectedHashes = new Set();
+  let lastCheckedHash = null;
 
   function initTheme() {
     applyTheme(localStorage.getItem('btseeder_mgr_theme') || 'light');
@@ -90,7 +92,9 @@
     const res = await fetch(path, opts);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || `请求失败 (${res.status})`);
+      const err = new Error(data.error || `请求失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
     }
     return data;
   }
@@ -103,6 +107,9 @@
 
   function selectCluster() {
     selectedNodeId = null;
+    selectedHashes.clear();
+    lastCheckedHash = null;
+    syncTorrentSelectionUI([]);
     $('nav-cluster').classList.add('active');
     $('view-cluster').classList.remove('hidden');
     $('view-node').classList.add('hidden');
@@ -120,6 +127,9 @@
     currentNodeConfig = null;
     latestTorrents = [];
     latestPeers = [];
+    selectedHashes.clear();
+    lastCheckedHash = null;
+    syncTorrentSelectionUI([]);
     $('nav-cluster').classList.remove('active');
     $('view-cluster').classList.add('hidden');
     $('view-node').classList.remove('hidden');
@@ -127,6 +137,7 @@
     $('nd-addr').textContent = node.address;
     $('nd-offline-banner').classList.add('hidden');
     $('nd-monthly-banner').classList.add('hidden');
+    $('nd-backend-banner').classList.add('hidden');
     renderSidebarNodes();
     switchSubTab(activeSubTab);
   }
@@ -345,6 +356,21 @@
     }
 
     $('ov-uptime').textContent = fmtDuration(ov.uptime_sec);
+    const modeLabel = ov.backend_mode === 'external' ? '外接 RPC' : '本机托管';
+    if (ov.backend_online !== false) {
+      $('nd-backend-banner').classList.add('hidden');
+      $('ov-backend-meta').textContent = `Transmission ${ov.backend_version || ''} (${modeLabel})`.trim();
+    } else {
+      $('nd-backend-banner').classList.remove('hidden');
+      $('nd-backend-msg').textContent = ov.backend_error || '无法连接 Transmission RPC';
+      $('ov-backend-meta').textContent = `Transmission 离线 (${modeLabel})`;
+    }
+    const trSub = $('tr-status-sub');
+    if (trSub) {
+      trSub.textContent = ov.backend_online !== false
+        ? `远端已连接 Transmission ${ov.backend_version || ''}（${modeLabel}）· 支持托管本机 daemon 或外接已有 RPC。`
+        : `远端未连接 Transmission（${modeLabel}）：${ov.backend_error || '等待连接'}`;
+    }
     $('ov-rss-meta').textContent = ov.rss_last_error
       ? `上次拉取 ${fmtTime(ov.rss_last_sync)} · 提示: ${ov.rss_last_error}`
       : `上次拉取 ${fmtTime(ov.rss_last_sync)}`;
@@ -407,26 +433,70 @@
     return `<span class="badge badge-warn">可淘汰</span>`;
   }
 
-  function renderTorrents() {
+  function getFilteredTorrents() {
     const q = $('torrent-search').value.trim().toLowerCase();
     const stFilter = $('torrent-status-filter').value;
-    const filtered = (latestTorrents || []).filter((t) => {
+    return (latestTorrents || []).filter((t) => {
       if (stFilter && t.status !== stFilter) return false;
       if (q && !t.name.toLowerCase().includes(q) && !t.info_hash.toLowerCase().includes(q)) return false;
       return true;
     });
+  }
+
+  function syncTorrentSelectionUI(filtered) {
+    const list = filtered || getFilteredTorrents();
+    const selAll = $('torrents-select-all');
+    const bar = $('torrent-batch-bar');
+    const cntEl = $('torrent-selected-count');
+
+    const totalSel = selectedHashes.size;
+    if (cntEl) cntEl.textContent = totalSel;
+    if (bar) bar.classList.toggle('hidden', totalSel === 0);
+
+    if (selAll) {
+      if (list.length === 0) {
+        selAll.checked = false;
+        selAll.indeterminate = false;
+        selAll.disabled = true;
+      } else {
+        let checkedInView = 0;
+        for (const t of list) {
+          if (selectedHashes.has(t.info_hash)) checkedInView++;
+        }
+        selAll.disabled = false;
+        selAll.checked = checkedInView === list.length;
+        selAll.indeterminate = checkedInView > 0 && checkedInView < list.length;
+      }
+    }
+  }
+
+  function renderTorrents() {
+    const existing = new Set((latestTorrents || []).map((t) => t.info_hash));
+    for (const h of Array.from(selectedHashes)) {
+      if (!existing.has(h)) selectedHashes.delete(h);
+    }
+    if (lastCheckedHash && !existing.has(lastCheckedHash)) {
+      lastCheckedHash = null;
+    }
+
+    const filtered = getFilteredTorrents();
     const tbody = $('torrents-tbody');
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">暂无匹配的种子任务</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">暂无匹配的种子任务</td></tr>`;
+      syncTorrentSelectionUI(filtered);
       return;
     }
     tbody.innerHTML = filtered.map((t) => {
       const pct = ((t.progress || 0) * 100).toFixed(1);
+      const isSelected = selectedHashes.has(t.info_hash);
       const toggleBtn = t.paused
         ? `<button class="btn btn-xs" data-act="resume" data-hash="${esc(t.info_hash)}">恢复</button>`
         : `<button class="btn btn-xs" data-act="pause" data-hash="${esc(t.info_hash)}">暂停</button>`;
       return `
-        <tr>
+        <tr class="${isSelected ? 'row-selected' : ''}">
+          <td class="col-check">
+            <input type="checkbox" class="torrent-check" data-hash="${esc(t.info_hash)}" ${isSelected ? 'checked' : ''} aria-label="选择种子">
+          </td>
           <td>
             <div class="torrent-name" title="${esc(t.name)}">${esc(t.name)}</div>
             <div class="torrent-sub">
@@ -451,6 +521,7 @@
           </td>
         </tr>`;
     }).join('');
+    syncTorrentSelectionUI(filtered);
   }
 
   function renderPeers() {
@@ -477,22 +548,25 @@
     $('peers-total-count').textContent = filtered.length;
     const tbody = $('peers-tbody');
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">当前没有活跃对接的 Peer</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">当前没有活跃对接的 Peer</td></tr>`;
       return;
     }
-    tbody.innerHTML = filtered.map((p) => `
+    tbody.innerHTML = filtered.map((p) => {
+      const proto = `${esc(p.network || 'TCP')}${p.encrypted ? ' <span class="badge badge-ok">加密</span>' : ''}`;
+      const dir = p.incoming ? '<span class="badge">入站</span>' : '<span class="badge">出站</span>';
+      const flagText = p.flags ? `<code>${esc(p.flags)}</code> ` : '';
+      return `
       <tr>
         <td>${esc(p.remote_addr)}</td>
         <td>${esc(p.client)}</td>
-        <td>${esc(p.network || '-')}</td>
+        <td>${proto}</td>
         <td><div class="torrent-name" title="${esc(p.torrent_name)}">${esc(p.torrent_name)}</div></td>
         <td class="text-up">${fmtSpeed(p.upload_speed)}</td>
         <td class="text-down">${fmtSpeed(p.download_speed)}</td>
-        <td>${fmtBytes(p.uploaded)}</td>
-        <td>${fmtBytes(p.downloaded)}</td>
+        <td>${flagText}${dir}</td>
         <td>${((p.progress || 0) * 100).toFixed(1)}%</td>
-      </tr>
-    `).join('');
+      </tr>`;
+    }).join('');
   }
 
   // --- Node Settings ---
@@ -515,6 +589,14 @@
   }
 
   function fillSettingsForm(cfg) {
+    $('cfg-tr-mode').value = cfg.transmission_mode || 'managed';
+    $('cfg-tr-bin').value = cfg.transmission_binary || 'transmission-daemon';
+    $('cfg-tr-rpc-port').value = cfg.transmission_rpc_port || 0;
+    $('cfg-tr-rpc-url').value = cfg.transmission_rpc_url || 'http://127.0.0.1:9091/transmission/rpc';
+    $('cfg-tr-user').value = cfg.transmission_username || '';
+    $('cfg-tr-pass').value = '';
+    syncTRModeUI();
+
     $('cfg-up-limit').value = cfg.upload_limit_kb;
     $('cfg-down-limit').value = cfg.download_limit_kb;
     $('cfg-max-torrents').value = cfg.max_active_torrents;
@@ -549,6 +631,15 @@
     syncTLSInputsUI();
     renderTrackerPresets();
     renderRSSFeeds();
+  }
+
+  function syncTRModeUI() {
+    const ext = $('cfg-tr-mode').value === 'external';
+    $('tr-field-bin').classList.toggle('hidden', ext);
+    $('tr-field-port').classList.toggle('hidden', ext);
+    $('tr-field-url').classList.toggle('hidden', !ext);
+    $('tr-field-user').classList.toggle('hidden', !ext);
+    $('tr-field-pass').classList.toggle('hidden', !ext);
   }
 
   function syncTLSInputsUI() {
@@ -646,6 +737,12 @@
     });
     const payload = {
       ...currentNodeConfig,
+      transmission_mode: $('cfg-tr-mode').value,
+      transmission_binary: $('cfg-tr-bin').value.trim(),
+      transmission_rpc_port: Number($('cfg-tr-rpc-port').value) || 0,
+      transmission_rpc_url: $('cfg-tr-rpc-url').value.trim(),
+      transmission_username: $('cfg-tr-user').value.trim(),
+      transmission_password: $('cfg-tr-pass').value,
       upload_limit_kb: Number($('cfg-up-limit').value) || 0,
       download_limit_kb: Number($('cfg-down-limit').value) || 0,
       max_active_torrents: Number($('cfg-max-torrents').value) || 20,
@@ -910,7 +1007,78 @@
     $('torrent-search').addEventListener('input', renderTorrents);
     $('torrent-status-filter').addEventListener('change', renderTorrents);
 
+    $('torrents-select-all').addEventListener('change', (e) => {
+      const checked = e.currentTarget.checked;
+      for (const t of getFilteredTorrents()) {
+        if (checked) selectedHashes.add(t.info_hash);
+        else selectedHashes.delete(t.info_hash);
+      }
+      renderTorrents();
+    });
+
+    $('torrent-clear-select').addEventListener('click', () => {
+      selectedHashes.clear();
+      lastCheckedHash = null;
+      renderTorrents();
+    });
+
+    $('torrent-batch-delete').addEventListener('click', async (e) => {
+      if (!selectedNodeId) return;
+      const hashes = Array.from(selectedHashes);
+      if (hashes.length === 0) return;
+      if (!confirm(`确认删除选中的 ${hashes.length} 个种子任务及远端本地文件？`)) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        let deleted = 0;
+        try {
+          const res = await api('POST', proxyPath('api/torrents/batch-delete'), { hashes, delete_files: true });
+          deleted = typeof res.deleted === 'number' ? res.deleted : hashes.length;
+        } catch (err) {
+          if (err.status !== 404 && err.status !== 405) throw err;
+          for (const h of hashes) {
+            await api('DELETE', proxyPath(`api/torrents/${h}?delete_files=true`));
+            deleted++;
+          }
+        }
+        selectedHashes.clear();
+        lastCheckedHash = null;
+        showToast(`已删除 ${deleted} 个种子及本地文件`);
+        refreshSelectedNode();
+      } catch (err) { showToast(err.message, true); }
+      finally { btn.disabled = false; }
+    });
+
     $('torrents-tbody').addEventListener('click', async (e) => {
+      const cb = e.target.closest('input.torrent-check');
+      if (cb) {
+        const hash = cb.dataset.hash;
+        const checked = cb.checked;
+        if (e.shiftKey && lastCheckedHash) {
+          const filtered = getFilteredTorrents();
+          const i1 = filtered.findIndex((t) => t.info_hash === lastCheckedHash);
+          const i2 = filtered.findIndex((t) => t.info_hash === hash);
+          if (i1 !== -1 && i2 !== -1) {
+            const [start, end] = i1 < i2 ? [i1, i2] : [i2, i1];
+            for (let i = start; i <= end; i++) {
+              if (checked) selectedHashes.add(filtered[i].info_hash);
+              else selectedHashes.delete(filtered[i].info_hash);
+            }
+          } else if (checked) {
+            selectedHashes.add(hash);
+          } else {
+            selectedHashes.delete(hash);
+          }
+        } else if (checked) {
+          selectedHashes.add(hash);
+        } else {
+          selectedHashes.delete(hash);
+        }
+        lastCheckedHash = hash;
+        renderTorrents();
+        return;
+      }
+
       const btn = e.target.closest('button[data-act]');
       if (!btn || !selectedNodeId) return;
       const act = btn.dataset.act, hash = btn.dataset.hash;
@@ -924,6 +1092,7 @@
         } else if (act === 'delete') {
           if (!confirm('确认删除该种子任务及远端本地文件？')) return;
           await api('DELETE', proxyPath(`api/torrents/${hash}?delete_files=true`));
+          selectedHashes.delete(hash);
           showToast('已删除种子及本地文件');
         }
         refreshSelectedNode();
@@ -933,6 +1102,7 @@
     $('peer-torrent-filter').addEventListener('change', renderPeers);
     $('peer-search').addEventListener('input', renderPeers);
 
+    $('cfg-tr-mode').addEventListener('change', syncTRModeUI);
     $('cfg-global-pt').addEventListener('change', syncPTModeUI);
     $('cfg-tls-self-signed').addEventListener('change', syncTLSInputsUI);
     $('cfg-regen-cert').addEventListener('click', async (e) => {

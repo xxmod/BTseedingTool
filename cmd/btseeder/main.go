@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"btseeder/internal/auth"
+	"btseeder/internal/config"
 	"btseeder/internal/engine"
 	"btseeder/internal/rss"
 	"btseeder/internal/store"
@@ -33,6 +34,15 @@ func main() {
 	defaultTLSCert := os.Getenv("BT_TLS_CERT")
 	defaultTLSKey := os.Getenv("BT_TLS_KEY")
 	defaultTLSHosts := os.Getenv("BT_TLS_HOSTS")
+	defaultTRMode := os.Getenv("BT_TR_MODE")
+	defaultTRBin := os.Getenv("BT_TR_BIN")
+	defaultTRRPC := os.Getenv("BT_TR_RPC")
+	defaultTRUser := os.Getenv("BT_TR_USER")
+	defaultTRPass := os.Getenv("BT_TR_PASS")
+	defaultTRRPCPort := 0
+	if p, err := strconv.Atoi(os.Getenv("BT_TR_RPC_PORT")); err == nil && p > 0 {
+		defaultTRRPCPort = p
+	}
 	defaultBTPort := 0
 	if p, err := strconv.Atoi(os.Getenv("BT_PORT")); err == nil && p > 0 {
 		defaultBTPort = p
@@ -41,6 +51,12 @@ func main() {
 	dataDir := flag.String("data", defaultData, "数据持久化目录（配置、状态与下载文件）")
 	listenAddr := flag.String("listen", defaultListen, "监听地址（例如 :8080，留空使用配置文件）")
 	btPort := flag.Int("bt-port", defaultBTPort, "BitTorrent 监听端口（例如 51413，0 表示使用配置文件）")
+	trMode := flag.String("tr-mode", defaultTRMode, "Transmission 运行模式：managed(自动托管本机) 或 external(外接已有 RPC)")
+	trBin := flag.String("tr-bin", defaultTRBin, "托管模式下 transmission-daemon 可执行文件路径")
+	trRPC := flag.String("tr-rpc", defaultTRRPC, "外接模式下 Transmission RPC 地址（例如 http://127.0.0.1:9091/transmission/rpc）")
+	trUser := flag.String("tr-user", defaultTRUser, "外接模式下 Transmission RPC 用户名")
+	trPass := flag.String("tr-pass", defaultTRPass, "外接模式下 Transmission RPC 密码（环境变量 BT_TR_PASS）")
+	trRPCPort := flag.Int("tr-rpc-port", defaultTRRPCPort, "托管模式下本地 RPC 监听端口（0 为自动分配空闲端口）")
 	password := flag.String("password", defaultPassword, "设置/重置 Web 管理端登录密码（环境变量 BT_PASSWORD）")
 	apiMode := flag.Bool("api-mode", defaultAPIMode, "仅以 API 模式运行：关闭本地 Web 控制台并自动生成 API 密钥（环境变量 BT_API_MODE）")
 	apiKey := flag.String("api-key", defaultAPIKey, "设置/重置 API 密钥（环境变量 BT_API_KEY）")
@@ -66,6 +82,33 @@ func main() {
 	}
 	if *btPort > 0 && *btPort != cfg.BTListenPort {
 		cfg.BTListenPort = *btPort
+		changed = true
+	}
+	if strings.TrimSpace(*trBin) != "" && strings.TrimSpace(*trBin) != cfg.TransmissionBinary {
+		cfg.TransmissionBinary = strings.TrimSpace(*trBin)
+		changed = true
+	}
+	if *trRPCPort > 0 && *trRPCPort != cfg.TransmissionRPCPort {
+		cfg.TransmissionRPCPort = *trRPCPort
+		changed = true
+	}
+	if strings.TrimSpace(*trRPC) != "" {
+		cfg.TransmissionRPCURL = strings.TrimSpace(*trRPC)
+		if strings.TrimSpace(*trMode) == "" {
+			cfg.TransmissionMode = config.TransmissionModeExternal
+		}
+		changed = true
+	}
+	if strings.TrimSpace(*trMode) != "" {
+		cfg.TransmissionMode = strings.ToLower(strings.TrimSpace(*trMode))
+		changed = true
+	}
+	if strings.TrimSpace(*trUser) != "" {
+		cfg.TransmissionUsername = strings.TrimSpace(*trUser)
+		changed = true
+	}
+	if *trPass != "" {
+		cfg.TransmissionPassword = *trPass
 		changed = true
 	}
 	if strings.TrimSpace(*tlsHosts) != "" {
@@ -190,6 +233,7 @@ func main() {
 			"scheme", scheme,
 			"listen", cfg.ListenAddr,
 			"bt_port", cfg.BTListenPort,
+			"transmission_mode", cfg.TransmissionMode,
 			"data_dir", st.DataDir(),
 			"download_dir", cfg.DownloadDir,
 		)

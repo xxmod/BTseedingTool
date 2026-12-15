@@ -148,6 +148,10 @@
           <button id="nd-banner-reset-btn" class="btn btn-danger btn-sm">手动重置计数</button>
         </div>
 
+        <div id="nd-backend-banner" class="alert-banner hidden">
+          <div><strong>远端 Transmission 基座未连接</strong>：<span id="nd-backend-msg"></span></div>
+        </div>
+
         <!-- Node Sub-tab: Overview -->
         <div id="ntab-overview" class="ntab-panel">
           <div class="stat-grid">
@@ -234,8 +238,8 @@
             </div>
             <div class="card status-card">
               <div>
-                <div class="card-label">种子订阅自动拉取</div>
-                <div class="status-main">运行时长 <strong id="ov-uptime">0s</strong></div>
+                <div class="card-label">种子订阅自动拉取 · Transmission 基座</div>
+                <div class="status-main">运行时长 <strong id="ov-uptime">0s</strong> · <span id="ov-backend-meta">Transmission 连接中</span></div>
                 <div class="card-meta" id="ov-rss-meta">尚未拉取</div>
               </div>
               <button id="ov-sync-rss" class="btn btn-sm">立即拉取</button>
@@ -268,10 +272,18 @@
                 <option value="monthly_limit">月流量熔断</option>
               </select>
             </div>
+            <div id="torrent-batch-bar" class="batch-bar hidden">
+              <div class="batch-info">已选 <strong id="torrent-selected-count">0</strong> 个种子</div>
+              <div class="batch-actions">
+                <button id="torrent-clear-select" type="button" class="btn btn-sm">取消选择</button>
+                <button id="torrent-batch-delete" type="button" class="btn btn-danger btn-sm">删除选中</button>
+              </div>
+            </div>
             <div class="table-wrap">
               <table class="table">
                 <thead>
                   <tr>
+                    <th class="col-check"><input id="torrents-select-all" type="checkbox" aria-label="全选当前列表种子"></th>
                     <th>名称</th>
                     <th>状态</th>
                     <th>体积 / 进度</th>
@@ -284,7 +296,7 @@
                   </tr>
                 </thead>
                 <tbody id="torrents-tbody">
-                  <tr><td colspan="9" class="empty-cell">暂无种子任务</td></tr>
+                  <tr><td colspan="10" class="empty-cell">暂无种子任务</td></tr>
                 </tbody>
               </table>
             </div>
@@ -316,13 +328,12 @@
                     <th>所属种子</th>
                     <th>上传速度</th>
                     <th>下载速度</th>
-                    <th>本次上传</th>
-                    <th>本次下载</th>
+                    <th>状态标志</th>
                     <th>对方进度</th>
                   </tr>
                 </thead>
                 <tbody id="peers-tbody">
-                  <tr><td colspan="9" class="empty-cell">当前没有活跃对接的 Peer</td></tr>
+                  <tr><td colspan="8" class="empty-cell">当前没有活跃对接的 Peer</td></tr>
                 </tbody>
               </table>
             </div>
@@ -333,6 +344,40 @@
         <div id="ntab-settings" class="ntab-panel hidden">
           <form id="settings-form">
             <div class="card">
+              <h2 class="panel-title">Transmission 基座配置</h2>
+              <p class="panel-sub" id="tr-status-sub">支持托管本机 transmission-daemon 或外接已有 Transmission RPC。</p>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="field-label" for="cfg-tr-mode">运行模式</label>
+                  <select id="cfg-tr-mode" class="input">
+                    <option value="managed">托管模式（自动拉起并管理本机 transmission-daemon）</option>
+                    <option value="external">外接模式（连接已有 Transmission RPC）</option>
+                  </select>
+                </div>
+                <div class="field" id="tr-field-bin">
+                  <label class="field-label" for="cfg-tr-bin">transmission-daemon 路径</label>
+                  <input id="cfg-tr-bin" type="text" class="input" placeholder="transmission-daemon">
+                </div>
+                <div class="field" id="tr-field-port">
+                  <label class="field-label" for="cfg-tr-rpc-port">托管本地 RPC 端口（0 = 自动分配）</label>
+                  <input id="cfg-tr-rpc-port" type="number" min="0" max="65535" class="input">
+                </div>
+                <div class="field hidden" id="tr-field-url">
+                  <label class="field-label" for="cfg-tr-rpc-url">外部 RPC 地址</label>
+                  <input id="cfg-tr-rpc-url" type="text" class="input" placeholder="http://127.0.0.1:9091/transmission/rpc">
+                </div>
+                <div class="field hidden" id="tr-field-user">
+                  <label class="field-label" for="cfg-tr-user">RPC 用户名（可选）</label>
+                  <input id="cfg-tr-user" type="text" class="input" autocomplete="off">
+                </div>
+                <div class="field hidden" id="tr-field-pass">
+                  <label class="field-label" for="cfg-tr-pass">RPC 密码（修改时留空保持不变）</label>
+                  <input id="cfg-tr-pass" type="password" class="input" autocomplete="new-password" placeholder="留空保持原密码">
+                </div>
+              </div>
+            </div>
+
+            <div class="card panel">
               <h2 class="panel-title">限速与连接参数</h2>
               <div class="form-grid">
                 <div class="field">

@@ -36,9 +36,12 @@ type TorrentRecord struct {
 	LastUploadAt    time.Time  `json:"last_upload_at"`
 	Paused          bool       `json:"paused"`
 	Private         bool       `json:"private,omitempty"`
-	TotalSize       int64      `json:"total_size"`
-	UploadedBytes   int64      `json:"uploaded_bytes"`
-	DownloadedBytes int64      `json:"downloaded_bytes"`
+	TotalSize        int64 `json:"total_size"`
+	UploadedBytes    int64 `json:"uploaded_bytes"`
+	DownloadedBytes  int64 `json:"downloaded_bytes"`
+	LastTrUploaded   int64 `json:"last_tr_uploaded,omitempty"`
+	LastTrDownloaded int64 `json:"last_tr_downloaded,omitempty"`
+	TrBaselineInit   bool  `json:"tr_baseline_init,omitempty"`
 }
 
 // State holds all persistent runtime state.

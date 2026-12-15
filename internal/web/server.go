@@ -80,6 +80,7 @@ func NewServerWithOptions(st *store.Store, authMgr *auth.Manager, eng *engine.En
 
 	// Torrent control
 	mux.HandleFunc("POST /api/torrents/add", s.requireAuth(s.handleAddTorrent))
+	mux.HandleFunc("POST /api/torrents/batch-delete", s.requireAuth(s.handleBatchDeleteTorrents))
 	mux.HandleFunc("POST /api/torrents/{hash}/pause", s.requireAuth(s.handlePauseTorrent))
 	mux.HandleFunc("POST /api/torrents/{hash}/resume", s.requireAuth(s.handleResumeTorrent))
 	mux.HandleFunc("DELETE /api/torrents/{hash}", s.requireAuth(s.handleDeleteTorrent))
@@ -391,8 +392,39 @@ func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (s *Server) handleBatchDeleteTorrents(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Hashes      []string `json:"hashes"`
+		DeleteFiles *bool    `json:"delete_files"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的请求体")
+		return
+	}
+	if len(body.Hashes) == 0 {
+		writeError(w, http.StatusBadRequest, "请先选择要删除的种子")
+		return
+	}
+	delFiles := true
+	if body.DeleteFiles != nil {
+		delFiles = *body.DeleteFiles
+	}
+	removed, err := s.engine.RemoveTorrents(body.Hashes, delFiles)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"deleted": removed,
+	})
+}
+
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.store.Config())
+	cfg := s.store.Config()
+	// Never expose stored Transmission RPC password back to clients in plain text.
+	cfg.TransmissionPassword = ""
+	writeJSON(w, http.StatusOK, cfg)
 }
 
 func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
@@ -402,7 +434,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "配置 JSON 格式错误")
 		return
 	}
-	// Preserve bind address / BT port / download dir if omitted from UI payload.
+	// Preserve bind address / BT port / download dir / RPC password if omitted from UI payload.
 	if incoming.ListenAddr == "" {
 		incoming.ListenAddr = current.ListenAddr
 	}
@@ -412,6 +444,21 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if incoming.DownloadDir == "" {
 		incoming.DownloadDir = current.DownloadDir
 	}
+	if incoming.TransmissionMode == "" {
+		incoming.TransmissionMode = current.TransmissionMode
+	}
+	if incoming.TransmissionBinary == "" {
+		incoming.TransmissionBinary = current.TransmissionBinary
+	}
+	if incoming.TransmissionRPCURL == "" {
+		incoming.TransmissionRPCURL = current.TransmissionRPCURL
+	}
+	if incoming.TransmissionPassword == "" &&
+		current.TransmissionPassword != "" &&
+		incoming.TransmissionMode == current.TransmissionMode &&
+		incoming.TransmissionRPCURL == current.TransmissionRPCURL {
+		incoming.TransmissionPassword = current.TransmissionPassword
+	}
 
 	if err := s.store.SaveConfig(incoming); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -419,6 +466,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	saved := s.store.Config()
 	s.engine.ApplyConfig(saved)
+	saved.TransmissionPassword = ""
 	writeJSON(w, http.StatusOK, saved)
 }
 

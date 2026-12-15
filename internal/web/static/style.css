@@ -18,6 +18,7 @@
   --ok-bg: #ecfdf5;
   --ok-text: #047857;
   --muted-bg: #f3f4f6;
+  --selected-bg: #eff6ff;
   --chart-grid: #eceff3;
   --radius: 6px;
 }
@@ -42,6 +43,7 @@ html[data-theme="dark"] {
   --ok-bg: #122921;
   --ok-text: #34d399;
   --muted-bg: #232830;
+  --selected-bg: #1a2433;
   --chart-grid: #252a31;
 }
 
@@ -523,6 +525,41 @@ body {
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  background: var(--selected-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.col-check {
+  width: 36px;
+  text-align: center !important;
+}
+
+.col-check input[type="checkbox"] {
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.table tbody tr.row-selected,
+.table tbody tr.row-selected:hover {
+  background: var(--selected-bg);
 }
 
 .filter-inline {

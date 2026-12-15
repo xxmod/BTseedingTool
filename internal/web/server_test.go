@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -212,5 +214,99 @@ func TestTLSPrepareAndStatusEndpoints(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, reqRegen)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"generated":true`) {
 		t.Fatalf("regenerate failed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBatchDeleteTorrentsEndpoint(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authMgr := auth.NewManager(st)
+	apiKey, err := authMgr.EnsureAPIKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.NewWithOptions(st, engine.Options{DisableNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	srv := NewServerWithOptions(st, authMgr, eng, tracker.NewManager(st, eng), rss.NewFetcher(st, eng), ServerOptions{APIMode: true})
+	h := srv.Handler()
+
+	// Seed 3 torrent records with dummy local files and .torrent files.
+	cfg := st.Config()
+	hashes := []string{
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"cccccccccccccccccccccccccccccccccccccccc",
+	}
+	for _, ih := range hashes {
+		tf := filepath.Join(st.TorrentDir(), ih+".torrent")
+		if err := os.WriteFile(tf, []byte("dummy"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dlDir := filepath.Join(cfg.DownloadDir, ih)
+		if err := os.MkdirAll(dlDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dlDir, "data.bin"), []byte("payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpdateState(true, func(s *store.State) {
+			s.Torrents[ih] = &store.TorrentRecord{
+				InfoHash:    ih,
+				Name:        "torrent-" + ih[:6],
+				TorrentFile: tf,
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Empty hashes returns 400.
+	reqEmpty := httptest.NewRequest(http.MethodPost, "/api/torrents/batch-delete", strings.NewReader(`{"hashes":[]}`))
+	reqEmpty.Header.Set("Authorization", "Bearer "+apiKey)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, reqEmpty)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty hashes, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Delete first two (with uppercase/duplicate/missing entries).
+	payload := `{"hashes":["` + strings.ToUpper(hashes[0]) + `","` + hashes[0] + `","` + hashes[1] + `","deadbeef"],"delete_files":true}`
+	reqDel := httptest.NewRequest(http.MethodPost, "/api/torrents/batch-delete", strings.NewReader(payload))
+	reqDel.Header.Set("Authorization", "Bearer "+apiKey)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqDel)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch delete failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK      bool `json:"ok"`
+		Deleted int  `json:"deleted"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || resp.Deleted != 2 {
+		t.Fatalf("expected deleted=2, got %+v", resp)
+	}
+
+	// Verify first two removed from state and disk, third preserved.
+	remaining := eng.Torrents()
+	if len(remaining) != 1 || remaining[0].InfoHash != hashes[2] {
+		t.Fatalf("expected only third torrent remaining, got %+v", remaining)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.DownloadDir, hashes[0])); !os.IsNotExist(err) {
+		t.Fatalf("expected download dir for %s removed, err=%v", hashes[0], err)
+	}
+	if _, err := os.Stat(filepath.Join(st.TorrentDir(), hashes[1]+".torrent")); !os.IsNotExist(err) {
+		t.Fatalf("expected .torrent file for %s removed, err=%v", hashes[1], err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.DownloadDir, hashes[2], "data.bin")); err != nil {
+		t.Fatalf("expected third torrent files preserved, err=%v", err)
 	}
 }

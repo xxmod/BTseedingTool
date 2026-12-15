@@ -9,6 +9,9 @@ import (
 const (
 	DiskPolicyRolling = "rolling"
 	DiskPolicyStop    = "stop"
+
+	TransmissionModeManaged  = "managed"
+	TransmissionModeExternal = "external"
 )
 
 // TrackerPreset defines a built-in GitHub/public tracker subscription with mirror fallbacks.
@@ -36,6 +39,14 @@ type Config struct {
 	ListenAddr   string `json:"listen_addr"`
 	BTListenPort int    `json:"bt_listen_port"`
 	DownloadDir  string `json:"download_dir"`
+
+	// Transmission backend configuration (managed local daemon or external RPC).
+	TransmissionMode     string `json:"transmission_mode"`               // "managed" or "external"
+	TransmissionBinary   string `json:"transmission_binary,omitempty"`   // managed mode executable path
+	TransmissionRPCPort  int    `json:"transmission_rpc_port,omitempty"` // managed mode local RPC port (0 = auto)
+	TransmissionRPCURL   string `json:"transmission_rpc_url,omitempty"`  // external mode RPC endpoint
+	TransmissionUsername string `json:"transmission_username,omitempty"` // external mode RPC username
+	TransmissionPassword string `json:"transmission_password,omitempty"` // external mode RPC password
 
 	// HTTPS / TLS configuration.
 	TLSEnabled        bool     `json:"tls_enabled,omitempty"`
@@ -176,6 +187,10 @@ func Default(dataDir string) Config {
 		ListenAddr:             ":8080",
 		BTListenPort:           51413,
 		DownloadDir:            filepath.Join(dataDir, "downloads"),
+		TransmissionMode:       TransmissionModeManaged,
+		TransmissionBinary:     "transmission-daemon",
+		TransmissionRPCPort:    0,
+		TransmissionRPCURL:     "http://127.0.0.1:9091/transmission/rpc",
 		TLSHosts:               []string{},
 		UploadLimitKB:          0,
 		DownloadLimitKB:        0,
@@ -217,6 +232,22 @@ func (c *Config) Normalize(dataDir string) error {
 	if strings.TrimSpace(c.DownloadDir) == "" {
 		c.DownloadDir = filepath.Join(dataDir, "downloads")
 	}
+	c.TransmissionMode = strings.ToLower(strings.TrimSpace(c.TransmissionMode))
+	if c.TransmissionMode != TransmissionModeManaged && c.TransmissionMode != TransmissionModeExternal {
+		c.TransmissionMode = TransmissionModeManaged
+	}
+	c.TransmissionBinary = strings.TrimSpace(c.TransmissionBinary)
+	if c.TransmissionBinary == "" {
+		c.TransmissionBinary = "transmission-daemon"
+	}
+	if c.TransmissionRPCPort < 0 || c.TransmissionRPCPort > 65535 {
+		return errors.New("Transmission 本地 RPC 端口必须在 0 到 65535 之间")
+	}
+	c.TransmissionRPCURL = strings.TrimSpace(c.TransmissionRPCURL)
+	if c.TransmissionRPCURL == "" {
+		c.TransmissionRPCURL = "http://127.0.0.1:9091/transmission/rpc"
+	}
+	c.TransmissionUsername = strings.TrimSpace(c.TransmissionUsername)
 	if c.UploadLimitKB < 0 || c.DownloadLimitKB < 0 {
 		return errors.New("限速值不能为负数")
 	}

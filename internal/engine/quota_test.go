@@ -1,16 +1,14 @@
 package engine
 
 import (
-	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/anacrolix/torrent/bencode"
-	"github.com/anacrolix/torrent/metainfo"
-
 	"btseeder/internal/config"
 	"btseeder/internal/store"
+	"btseeder/internal/transmission"
 )
 
 func TestEvictionProtectionThresholds(t *testing.T) {
@@ -131,66 +129,34 @@ func TestCheckMonthlyLimit(t *testing.T) {
 	}
 }
 
-func TestParsePeerClient(t *testing.T) {
-	var qb [20]byte
-	copy(qb[:], "-qB4650-xxxxxxxxxxxx")
-	if got := ParsePeerClient("", qb); got != "qBittorrent 4.6.5" {
-		t.Fatalf("unexpected peer client: %q", got)
-	}
-	if got := ParsePeerClient("Transmission 4.0.5", qb); got != "Transmission 4.0.5" {
-		t.Fatalf("extended name should take priority, got %q", got)
-	}
-}
-
 func TestNormalizeTarget(t *testing.T) {
-	// Bare 40-char hex -> v1 magnet
 	if got, ok := NormalizeTarget("0123456789ABCDEF0123456789abcdef01234567"); !ok || got != "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("hex40 failed: got=%q ok=%v", got, ok)
 	}
-	// Bare 32-char base32 -> v1 magnet
 	if got, ok := NormalizeTarget("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"); !ok || !strings.HasPrefix(got, "magnet:?xt=urn:btih:") {
 		t.Fatalf("base32 failed: got=%q ok=%v", got, ok)
 	}
-	// Bare 64-char SHA-256 hex -> BEP 52 v2 magnet
 	h64 := strings.Repeat("a", 64)
 	if got, ok := NormalizeTarget(h64); !ok || got != "magnet:?xt=urn:btmh:1220"+h64 {
 		t.Fatalf("hex64 v2 failed: got=%q ok=%v", got, ok)
 	}
-	// Internet Archive details page -> canonical _archive.torrent URL
 	if got, ok := NormalizeTarget("https://archive.org/details/BigBuckBunny_328?tab=about"); ok || got != "https://archive.org/download/BigBuckBunny_328/BigBuckBunny_328_archive.torrent" {
 		t.Fatalf("archive.org details failed: got=%q ok=%v", got, ok)
 	}
-	// HTTP URL -> not magnet
 	if got, ok := NormalizeTarget("https://pt.example.org/download.php?id=1"); ok || got != "https://pt.example.org/download.php?id=1" {
 		t.Fatalf("http url failed: got=%q ok=%v", got, ok)
 	}
 }
 
-func makeTestTorrent(t *testing.T, name string, private bool, announce string) []byte {
-	t.Helper()
-	priv := private
-	info := metainfo.Info{
-		Name:        name,
-		PieceLength: 16384,
-		Length:      1024,
-		Pieces:      make([]byte, 20),
-	}
+func makeTestTorrent(name string, private bool, announce string) []byte {
+	priv := ""
 	if private {
-		info.Private = &priv
+		priv = "7:privatei1e"
 	}
-	infoBytes, err := bencode.Marshal(info)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mi := metainfo.MetaInfo{
-		Announce:  announce,
-		InfoBytes: infoBytes,
-	}
-	var buf bytes.Buffer
-	if err := mi.Write(&buf); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
+	pieces := "01234567890123456789"
+	info := fmt.Sprintf("d6:lengthi1024e4:name%d:%s12:piece lengthi16384e6:pieces20:%s%se",
+		len(name), name, pieces, priv)
+	return []byte(fmt.Sprintf("d8:announce%d:%s4:info%se", len(announce), announce, info))
 }
 
 func TestPrivateTorrentSkipsPublicTrackerInjection(t *testing.T) {
@@ -208,8 +174,8 @@ func TestPrivateTorrentSkipsPublicTrackerInjection(t *testing.T) {
 	}
 	defer func() { _ = eng.Close() }()
 
-	privRaw := makeTestTorrent(t, "pt-private-file", true, "https://pt.example.org/announce?passkey=xyz")
-	pubRaw := makeTestTorrent(t, "public-iso-file", false, "https://open.example.org/announce")
+	privRaw := makeTestTorrent("pt-private-file", true, "https://pt.example.org/announce?passkey=xyz")
+	pubRaw := makeTestTorrent("public-iso-file", false, "https://open.example.org/announce")
 
 	privRec, err := eng.AddTorrentBytes(privRaw, "manual", "")
 	if err != nil {
@@ -229,32 +195,28 @@ func TestPrivateTorrentSkipsPublicTrackerInjection(t *testing.T) {
 
 	eng.InjectTrackers([]string{"udp://public.tracker.two:6969/announce"})
 
-	// Inspect underlying active torrent announce lists.
-	eng.mu.RLock()
-	privT := eng.active[privRec.InfoHash].t
-	pubT := eng.active[pubRec.InfoHash].t
-	eng.mu.RUnlock()
-
-	privMI := privT.Metainfo()
-	for _, tier := range privMI.UpvertedAnnounceList() {
-		for _, tr := range tier {
-			if strings.Contains(tr, "public.tracker") {
-				t.Fatalf("private PT torrent was polluted with public tracker: %s", tr)
-			}
+	privT, ok := eng.MockServer().TorrentByHash(privRec.InfoHash)
+	if !ok {
+		t.Fatal("private torrent missing in Transmission mock")
+	}
+	for _, tr := range privT.Trackers {
+		if strings.Contains(tr.Announce, "public.tracker") {
+			t.Fatalf("private PT torrent was polluted with public tracker: %s", tr.Announce)
 		}
 	}
 
-	pubMI := pubT.Metainfo()
+	pubT, ok := eng.MockServer().TorrentByHash(pubRec.InfoHash)
+	if !ok {
+		t.Fatal("public torrent missing in Transmission mock")
+	}
 	foundInjected := false
-	for _, tier := range pubMI.UpvertedAnnounceList() {
-		for _, tr := range tier {
-			if strings.Contains(tr, "public.tracker.two") {
-				foundInjected = true
-			}
+	for _, tr := range pubT.Trackers {
+		if strings.Contains(tr.Announce, "public.tracker.two") {
+			foundInjected = true
 		}
 	}
 	if !foundInjected {
-		t.Fatal("expected public torrent to receive hot-injected tracker")
+		t.Fatalf("expected public torrent to receive hot-injected tracker, got %+v", pubT.Trackers)
 	}
 }
 
@@ -284,9 +246,8 @@ func TestPTFeedTagAndGlobalPTModeIsolation(t *testing.T) {
 	}
 	defer func() { _ = eng.Close() }()
 
-	// 1. A torrent without private=1 in metainfo, but fetched from an IsPT=true feed,
-	// must be treated as Private and must NEVER receive public trackers.
-	ptFeedRaw := makeTestTorrent(t, "no-private-flag-pt", false, "https://pt.example.org/announce?passkey=abc")
+	// 1. Torrent from an IsPT=true feed must never receive public trackers.
+	ptFeedRaw := makeTestTorrent("no-private-flag-pt", false, "https://pt.example.org/announce?passkey=abc")
 	rec, err := eng.AddTorrentBytes(ptFeedRaw, "rss", "my-pt-feed")
 	if err != nil {
 		t.Fatalf("add from PT feed failed: %v", err)
@@ -296,19 +257,17 @@ func TestPTFeedTagAndGlobalPTModeIsolation(t *testing.T) {
 	}
 
 	eng.InjectTrackers([]string{"udp://public.tracker.hot:6969/announce"})
-	eng.mu.RLock()
-	ptT := eng.active[rec.InfoHash].t
-	eng.mu.RUnlock()
-	ptMI := ptT.Metainfo()
-	for _, tier := range ptMI.UpvertedAnnounceList() {
-		for _, tr := range tier {
-			if strings.Contains(tr, "public.tracker") {
-				t.Fatalf("IsPT feed torrent polluted with public tracker: %s", tr)
-			}
+	ptT, ok := eng.MockServer().TorrentByHash(rec.InfoHash)
+	if !ok {
+		t.Fatal("IsPT torrent missing in Transmission mock")
+	}
+	for _, tr := range ptT.Trackers {
+		if strings.Contains(tr.Announce, "public.tracker") {
+			t.Fatalf("IsPT feed torrent polluted with public tracker: %s", tr.Announce)
 		}
 	}
 
-	// 2. Enabling GlobalPTMode must hot-rebuild the client and block ALL public tracker injection globally.
+	// 2. Enabling GlobalPTMode must disable DHT/PEX via Transmission session-set and block ALL tracker injection.
 	cfg.GlobalPTMode = true
 	if err := st.SaveConfig(cfg); err != nil {
 		t.Fatal(err)
@@ -317,8 +276,12 @@ func TestPTFeedTagAndGlobalPTModeIsolation(t *testing.T) {
 	if !eng.Overview().GlobalPTMode {
 		t.Fatal("expected Overview.GlobalPTMode=true")
 	}
+	sess := eng.MockServer().Session()
+	if sess.DHTEnabled || sess.PEXEnabled || sess.LPDEnabled {
+		t.Fatalf("expected Transmission DHT/PEX/LPD disabled in GlobalPTMode, got %+v", sess)
+	}
 
-	pubRaw := makeTestTorrent(t, "manual-torrent-in-global-pt", false, "https://site.example.org/announce")
+	pubRaw := makeTestTorrent("manual-torrent-in-global-pt", false, "https://site.example.org/announce")
 	rec2, err := eng.AddTorrentBytes(pubRaw, "manual", "")
 	if err != nil {
 		t.Fatalf("add torrent in global PT mode failed: %v", err)
@@ -327,15 +290,74 @@ func TestPTFeedTagAndGlobalPTModeIsolation(t *testing.T) {
 		t.Fatal("expected Private=true in GlobalPTMode")
 	}
 	eng.InjectTrackers([]string{"udp://public.tracker.blocked:1337/announce"})
-	eng.mu.RLock()
-	t2 := eng.active[rec2.InfoHash].t
-	eng.mu.RUnlock()
-	t2MI := t2.Metainfo()
-	for _, tier := range t2MI.UpvertedAnnounceList() {
-		for _, tr := range tier {
-			if strings.Contains(tr, "public.tracker") {
-				t.Fatalf("torrent polluted with public tracker while GlobalPTMode is enabled: %s", tr)
-			}
+	t2, _ := eng.MockServer().TorrentByHash(rec2.InfoHash)
+	for _, tr := range t2.Trackers {
+		if strings.Contains(tr.Announce, "public.tracker") {
+			t.Fatalf("torrent polluted with public tracker while GlobalPTMode is enabled: %s", tr.Announce)
 		}
+	}
+}
+
+func TestTransmissionPeersAndMonthlyDelta(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := NewWithOptions(st, Options{DisableNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// Seed a torrent with existing historical traffic (should be adopted as baseline, not counted as monthly delta).
+	ih := "1234567890abcdef1234567890abcdef12345678"
+	eng.MockServer().SeedTorrent(transmission.Torrent{
+		HashString:              ih,
+		Name:                    "linux-iso",
+		Status:                  transmission.StatusSeed,
+		TotalSize:               2 * bytesPerGB,
+		SizeWhenDone:            2 * bytesPerGB,
+		HaveValid:               2 * bytesPerGB,
+		PercentDone:             1,
+		MetadataPercentComplete: 1,
+		RateUpload:              512000,
+		UploadedEver:            5 * bytesPerGB,
+		DownloadedEver:          2 * bytesPerGB,
+		PeersConnected:          1,
+		Peers: []transmission.PeerInfo{
+			{
+				Address:      "203.0.113.5",
+				Port:         51413,
+				ClientName:   "qBittorrent 5.0",
+				FlagStr:      "TDE",
+				Progress:     0.65,
+				RateToPeer:   512000,
+				RateToClient: 0,
+				IsUTP:        true,
+				IsEncrypted:  true,
+				IsIncoming:   true,
+			},
+		},
+	})
+	eng.sampleOnce()
+
+	ov := eng.Overview()
+	if !ov.BackendOnline || ov.Monthly.Uploaded != 0 || ov.DiskUsedBytes != 2*bytesPerGB {
+		t.Fatalf("unexpected baseline overview: %+v", ov)
+	}
+	peers := eng.Peers()
+	if len(peers) != 1 || peers[0].Network != "uTP" || !peers[0].Encrypted || !peers[0].Incoming || peers[0].Flags != "TDE" {
+		t.Fatalf("unexpected native transmission peers: %+v", peers)
+	}
+
+	// Simulate +100MB upload delta.
+	tr, _ := eng.MockServer().TorrentByHash(ih)
+	tr.UploadedEver += 100 * 1024 * 1024
+	eng.MockServer().SeedTorrent(tr)
+	eng.sampleOnce()
+
+	ov2 := eng.Overview()
+	if ov2.Monthly.Uploaded != 100*1024*1024 {
+		t.Fatalf("expected 100MB monthly delta, got %d", ov2.Monthly.Uploaded)
 	}
 }

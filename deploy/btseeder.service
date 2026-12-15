@@ -1,5 +1,5 @@
 [Unit]
-Description=BTSeeder Automated BitTorrent Seeding Service
+Description=BTSeeder Automated BitTorrent Seeding Service (Transmission Backend)
 After=network-online.target
 Wants=network-online.target
 
@@ -8,7 +8,9 @@ Type=simple
 User=btseeder
 Group=btseeder
 WorkingDirectory=/var/lib/btseeder
-# 建议通过 systemd drop-in 或 EnvironmentFile 设置 BT_PASSWORD，不要将明文密码提交到仓库
+# 托管模式需先在系统安装 transmission-daemon（例如 apt install transmission-daemon）
+# 若需外接已有 Transmission RPC，可添加 --tr-mode external --tr-rpc http://127.0.0.1:9091/transmission/rpc
+# 建议通过 systemd drop-in 或 EnvironmentFile 设置 BT_PASSWORD / BT_TR_PASS，不要将明文密码提交到仓库
 # Environment="BT_PASSWORD=your-strong-password"
 ExecStart=/usr/local/bin/btseeder -data /var/lib/btseeder -listen :8080 -bt-port 51413
 Restart=on-failure
