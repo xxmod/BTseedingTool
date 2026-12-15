@@ -1,0 +1,19 @@
+[Unit]
+Description=BTSeeder Automated BitTorrent Seeding Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=btseeder
+Group=btseeder
+WorkingDirectory=/var/lib/btseeder
+# 建议通过 systemd drop-in 或 EnvironmentFile 设置 BT_PASSWORD，不要将明文密码提交到仓库
+# Environment="BT_PASSWORD=your-strong-password"
+ExecStart=/usr/local/bin/btseeder -data /var/lib/btseeder -listen :8080 -bt-port 51413
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

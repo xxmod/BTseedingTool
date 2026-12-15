@@ -1,0 +1,263 @@
+package config
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	DiskPolicyRolling = "rolling"
+	DiskPolicyStop    = "stop"
+)
+
+// TrackerPreset defines a built-in GitHub/public tracker subscription with mirror fallbacks.
+type TrackerPreset struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	URLs    []string `json:"urls"`
+	Enabled bool     `json:"enabled"`
+}
+
+// RSSFeed defines an RSS/Atom source for automatically fetching public torrents.
+type RSSFeed struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	Enabled bool   `json:"enabled"`
+	Builtin bool   `json:"builtin"`
+}
+
+// Config holds all runtime and persistent user-configurable settings.
+type Config struct {
+	ListenAddr   string `json:"listen_addr"`
+	BTListenPort int    `json:"bt_listen_port"`
+	DownloadDir  string `json:"download_dir"`
+
+	// Speed limits in KB/s (0 = unlimited).
+	UploadLimitKB   int64 `json:"upload_limit_kb"`
+	DownloadLimitKB int64 `json:"download_limit_kb"`
+
+	// Disk quota & protected eviction policy.
+	MaxDiskGB          float64 `json:"max_disk_gb"`
+	DiskPolicy         string  `json:"disk_policy"`
+	MinSeedHours       float64 `json:"min_seed_hours"`
+	MinShareRatio      float64 `json:"min_share_ratio"`
+	InactiveHours      float64 `json:"inactive_hours"`
+	MaxTorrentSizeGB   float64 `json:"max_torrent_size_gb"`
+	MaxActiveTorrents  int     `json:"max_active_torrents"`
+	MaxConnsPerTorrent int     `json:"max_conns_per_torrent"`
+
+	// Monthly traffic circuit breaker (GB, 0 = unlimited).
+	MonthlyUploadLimitGB   float64 `json:"monthly_upload_limit_gb"`
+	MonthlyDownloadLimitGB float64 `json:"monthly_download_limit_gb"`
+	MonthlyTotalLimitGB    float64 `json:"monthly_total_limit_gb"`
+	MonthlyResetDay        int     `json:"monthly_reset_day"`
+
+	// Tracker management.
+	TrackerPresets    []TrackerPreset `json:"tracker_presets"`
+	CustomTrackerURLs []string        `json:"custom_tracker_urls"`
+	ManualTrackers    []string        `json:"manual_trackers"`
+	TrackerSyncHours  int             `json:"tracker_sync_hours"`
+
+	// RSS auto-fetcher.
+	RSSEnabled         bool      `json:"rss_enabled"`
+	RSSIntervalMinutes int       `json:"rss_interval_minutes"`
+	RSSMaxAddPerSync   int       `json:"rss_max_add_per_sync"`
+	RSSFeeds           []RSSFeed `json:"rss_feeds"`
+}
+
+// DefaultTrackerPresets returns mainstream GitHub tracker lists with CDN mirror fallbacks.
+func DefaultTrackerPresets() []TrackerPreset {
+	return []TrackerPreset{
+		{
+			ID:   "xiu2-best",
+			Name: "XIU2/TrackersListCollection - Best (精选)",
+			URLs: []string{
+				"https://cf.trackerslist.com/best.txt",
+				"https://raw.githubusercontent.com/XIU2/TrackersListCollection/master/best.txt",
+				"https://fastly.jsdelivr.net/gh/XIU2/TrackersListCollection/best.txt",
+			},
+			Enabled: true,
+		},
+		{
+			ID:   "xiu2-all",
+			Name: "XIU2/TrackersListCollection - All (全量)",
+			URLs: []string{
+				"https://cf.trackerslist.com/all.txt",
+				"https://raw.githubusercontent.com/XIU2/TrackersListCollection/master/all.txt",
+				"https://fastly.jsdelivr.net/gh/XIU2/TrackersListCollection/all.txt",
+			},
+			Enabled: false,
+		},
+		{
+			ID:   "xiu2-http",
+			Name: "XIU2/TrackersListCollection - HTTP/HTTPS",
+			URLs: []string{
+				"https://cf.trackerslist.com/http.txt",
+				"https://raw.githubusercontent.com/XIU2/TrackersListCollection/master/http.txt",
+				"https://fastly.jsdelivr.net/gh/XIU2/TrackersListCollection/http.txt",
+			},
+			Enabled: false,
+		},
+		{
+			ID:   "ngosang-best",
+			Name: "ngosang/trackerslist - Best (精选)",
+			URLs: []string{
+				"https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt",
+				"https://fastly.jsdelivr.net/gh/ngosang/trackerslist/trackers_best.txt",
+			},
+			Enabled: false,
+		},
+		{
+			ID:   "ngosang-all",
+			Name: "ngosang/trackerslist - All (全量)",
+			URLs: []string{
+				"https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all.txt",
+				"https://fastly.jsdelivr.net/gh/ngosang/trackerslist/trackers_all.txt",
+			},
+			Enabled: false,
+		},
+	}
+}
+
+// DefaultRSSFeeds returns open-source / public-domain torrent RSS sources.
+func DefaultRSSFeeds() []RSSFeed {
+	return []RSSFeed{
+		{
+			ID:      "linuxtracker-latest",
+			Name:    "LinuxTracker - 开源 Linux 镜像最新种子",
+			URL:     "https://linuxtracker.org/rss_torrents.php",
+			Enabled: true,
+			Builtin: true,
+		},
+		{
+			ID:      "distrowatch-torrents",
+			Name:    "DistroWatch - Linux/BSD 发行版种子",
+			URL:     "https://distrowatch.com/news/torrents.xml",
+			Enabled: false,
+			Builtin: true,
+		},
+		{
+			ID:      "archlinux-releases",
+			Name:    "Arch Linux - 官方 ISO 镜像发布",
+			URL:     "https://archlinux.org/feeds/releases/",
+			Enabled: false,
+			Builtin: true,
+		},
+	}
+}
+
+// Default returns a sensible VPS-friendly default configuration.
+func Default(dataDir string) Config {
+	return Config{
+		ListenAddr:             ":8080",
+		BTListenPort:           51413,
+		DownloadDir:            filepath.Join(dataDir, "downloads"),
+		UploadLimitKB:          0,
+		DownloadLimitKB:        0,
+		MaxDiskGB:              40,
+		DiskPolicy:             DiskPolicyRolling,
+		MinSeedHours:           72,
+		MinShareRatio:          1.5,
+		InactiveHours:          48,
+		MaxTorrentSizeGB:       10,
+		MaxActiveTorrents:      20,
+		MaxConnsPerTorrent:     40,
+		MonthlyUploadLimitGB:   0,
+		MonthlyDownloadLimitGB: 0,
+		MonthlyTotalLimitGB:    0,
+		MonthlyResetDay:        1,
+		TrackerPresets:         DefaultTrackerPresets(),
+		CustomTrackerURLs:      []string{},
+		ManualTrackers:         []string{},
+		TrackerSyncHours:       24,
+		RSSEnabled:             true,
+		RSSIntervalMinutes:     60,
+		RSSMaxAddPerSync:       3,
+		RSSFeeds:               DefaultRSSFeeds(),
+	}
+}
+
+// Normalize fills missing defaults and validates fields.
+func (c *Config) Normalize(dataDir string) error {
+	if strings.TrimSpace(c.ListenAddr) == "" {
+		c.ListenAddr = ":8080"
+	}
+	if c.BTListenPort <= 0 || c.BTListenPort > 65535 {
+		c.BTListenPort = 51413
+	}
+	if strings.TrimSpace(c.DownloadDir) == "" {
+		c.DownloadDir = filepath.Join(dataDir, "downloads")
+	}
+	if c.UploadLimitKB < 0 || c.DownloadLimitKB < 0 {
+		return errors.New("限速值不能为负数")
+	}
+	if c.MaxDiskGB < 0 {
+		return errors.New("硬盘上限不能为负数")
+	}
+	if c.DiskPolicy != DiskPolicyRolling && c.DiskPolicy != DiskPolicyStop {
+		c.DiskPolicy = DiskPolicyRolling
+	}
+	if c.MinSeedHours < 0 || c.MinShareRatio < 0 || c.InactiveHours < 0 {
+		return errors.New("淘汰保护参数不能为负数")
+	}
+	if c.MaxTorrentSizeGB < 0 {
+		return errors.New("单种体积上限不能为负数")
+	}
+	if c.MaxActiveTorrents <= 0 {
+		c.MaxActiveTorrents = 20
+	}
+	if c.MaxConnsPerTorrent <= 0 {
+		c.MaxConnsPerTorrent = 40
+	}
+	if c.MonthlyUploadLimitGB < 0 || c.MonthlyDownloadLimitGB < 0 || c.MonthlyTotalLimitGB < 0 {
+		return errors.New("月流量上限不能为负数")
+	}
+	if c.MonthlyResetDay < 1 || c.MonthlyResetDay > 28 {
+		return errors.New("每月流量重置日必须在 1 到 28 之间")
+	}
+	if c.TrackerSyncHours <= 0 {
+		c.TrackerSyncHours = 24
+	}
+	if c.RSSIntervalMinutes < 5 {
+		c.RSSIntervalMinutes = 5
+	}
+	if c.RSSMaxAddPerSync <= 0 {
+		c.RSSMaxAddPerSync = 3
+	}
+	if len(c.TrackerPresets) == 0 {
+		c.TrackerPresets = DefaultTrackerPresets()
+	}
+	if c.CustomTrackerURLs == nil {
+		c.CustomTrackerURLs = []string{}
+	}
+	if c.ManualTrackers == nil {
+		c.ManualTrackers = []string{}
+	}
+	if c.RSSFeeds == nil {
+		c.RSSFeeds = DefaultRSSFeeds()
+	}
+
+	// Clean whitespace from string slices.
+	c.CustomTrackerURLs = cleanStringSlice(c.CustomTrackerURLs)
+	c.ManualTrackers = cleanStringSlice(c.ManualTrackers)
+	return nil
+}
+
+func cleanStringSlice(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}

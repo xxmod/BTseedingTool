@@ -1,0 +1,360 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"strings"
+	"time"
+
+	"btseeder/internal/auth"
+	"btseeder/internal/config"
+	"btseeder/internal/engine"
+	"btseeder/internal/rss"
+	"btseeder/internal/store"
+	"btseeder/internal/tracker"
+	"btseeder/internal/web/static"
+)
+
+// Server serves the embedded Web UI and authenticated JSON API.
+type Server struct {
+	store   *store.Store
+	auth    *auth.Manager
+	engine  *engine.Engine
+	tracker *tracker.Manager
+	rss     *rss.Fetcher
+	httpSrv *http.Server
+}
+
+func NewServer(st *store.Store, authMgr *auth.Manager, eng *engine.Engine, trk *tracker.Manager, rssFetcher *rss.Fetcher) *Server {
+	s := &Server{
+		store:   st,
+		auth:    authMgr,
+		engine:  eng,
+		tracker: trk,
+		rss:     rssFetcher,
+	}
+
+	mux := http.NewServeMux()
+	// Auth endpoints
+	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.handleChangePassword))
+
+	// Telemetry endpoints
+	mux.HandleFunc("GET /api/overview", s.requireAuth(s.handleOverview))
+	mux.HandleFunc("GET /api/torrents", s.requireAuth(s.handleTorrents))
+	mux.HandleFunc("GET /api/peers", s.requireAuth(s.handlePeers))
+
+	// Torrent control
+	mux.HandleFunc("POST /api/torrents/add", s.requireAuth(s.handleAddTorrent))
+	mux.HandleFunc("POST /api/torrents/{hash}/pause", s.requireAuth(s.handlePauseTorrent))
+	mux.HandleFunc("POST /api/torrents/{hash}/resume", s.requireAuth(s.handleResumeTorrent))
+	mux.HandleFunc("DELETE /api/torrents/{hash}", s.requireAuth(s.handleDeleteTorrent))
+
+	// Configuration & manual triggers
+	mux.HandleFunc("GET /api/config", s.requireAuth(s.handleGetConfig))
+	mux.HandleFunc("PUT /api/config", s.requireAuth(s.handlePutConfig))
+	mux.HandleFunc("GET /api/trackers", s.requireAuth(s.handleGetTrackers))
+	mux.HandleFunc("POST /api/trackers/sync", s.requireAuth(s.handleSyncTrackers))
+	mux.HandleFunc("POST /api/rss/sync", s.requireAuth(s.handleSyncRSS))
+	mux.HandleFunc("POST /api/monthly/reset", s.requireAuth(s.handleResetMonthly))
+
+	// Embedded static UI
+	fileServer := http.FileServer(http.FS(static.FS))
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			data, err := fs.ReadFile(static.FS, "index.html")
+			if err != nil {
+				http.Error(w, "ui not found", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(data)
+			return
+		}
+		fileServer.ServeHTTP(w, r)
+	})
+
+	cfg := st.Config()
+	s.httpSrv = &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           securityHeaders(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return s
+}
+
+func (s *Server) Start() error {
+	return s.httpSrv.ListenAndServe()
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.httpSrv.Shutdown(ctx)
+}
+
+func (s *Server) Handler() http.Handler {
+	return s.httpSrv.Handler
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.auth.IsAuthenticated(r) {
+			writeError(w, http.StatusUnauthorized, "未登录或会话已过期")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"authenticated": s.auth.IsAuthenticated(r),
+	})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的请求体")
+		return
+	}
+	token, err := s.auth.Login(auth.ClientIP(r), body.Password)
+	if err != nil {
+		code := http.StatusUnauthorized
+		if errors.Is(err, auth.ErrTooManyAttempts) {
+			code = http.StatusTooManyRequests
+		}
+		writeError(w, code, err.Error())
+		return
+	}
+	s.auth.SetSessionCookie(w, r, token)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	s.auth.ClearSessionCookie(w, r)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的请求体")
+		return
+	}
+	token, err := s.auth.ChangePassword(body.CurrentPassword, body.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.auth.SetSessionCookie(w, r, token)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.Overview())
+}
+
+func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.Torrents())
+}
+
+func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.Peers())
+}
+
+func (s *Server) handleAddTorrent(w http.ResponseWriter, r *http.Request) {
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(12 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "解析上传文件失败")
+			return
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "请选择 .torrent 文件")
+			return
+		}
+		defer file.Close()
+		raw, err := io.ReadAll(io.LimitReader(file, 10<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "读取上传文件失败")
+			return
+		}
+		rec, err := s.engine.AddTorrentBytes(raw, "manual", "")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, rec)
+		return
+	}
+
+	var body struct {
+		Target string `json:"target"`
+		Magnet string `json:"magnet"`
+		URL    string `json:"url"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的请求体")
+		return
+	}
+	target := strings.TrimSpace(body.Target)
+	if target == "" {
+		target = strings.TrimSpace(body.Magnet)
+	}
+	if target == "" {
+		target = strings.TrimSpace(body.URL)
+	}
+	if target == "" {
+		writeError(w, http.StatusBadRequest, "请提供磁力链接或 .torrent 下载地址")
+		return
+	}
+
+	var rec *store.TorrentRecord
+	var err error
+	if strings.HasPrefix(strings.ToLower(target), "magnet:") {
+		rec, err = s.engine.AddMagnet(target, "manual", "")
+	} else {
+		rec, err = s.engine.AddTorrentURL(r.Context(), target, "manual", "")
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+func (s *Server) handlePauseTorrent(w http.ResponseWriter, r *http.Request) {
+	hash := r.PathValue("hash")
+	if err := s.engine.PauseTorrent(hash); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleResumeTorrent(w http.ResponseWriter, r *http.Request) {
+	hash := r.PathValue("hash")
+	if err := s.engine.ResumeTorrent(hash); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
+	hash := r.PathValue("hash")
+	delFiles := r.URL.Query().Get("delete_files") != "false"
+	if err := s.engine.RemoveTorrent(hash, delFiles); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Config())
+}
+
+func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
+	current := s.store.Config()
+	var incoming config.Config
+	if err := decodeJSON(r, &incoming); err != nil {
+		writeError(w, http.StatusBadRequest, "配置 JSON 格式错误")
+		return
+	}
+	// Preserve bind address / BT port / download dir if omitted from UI payload.
+	if incoming.ListenAddr == "" {
+		incoming.ListenAddr = current.ListenAddr
+	}
+	if incoming.BTListenPort == 0 {
+		incoming.BTListenPort = current.BTListenPort
+	}
+	if incoming.DownloadDir == "" {
+		incoming.DownloadDir = current.DownloadDir
+	}
+
+	if err := s.store.SaveConfig(incoming); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	saved := s.store.Config()
+	s.engine.ApplyConfig(saved)
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleGetTrackers(w http.ResponseWriter, r *http.Request) {
+	var resp struct {
+		Trackers  []string  `json:"trackers"`
+		LastSync  time.Time `json:"last_sync"`
+		LastError string    `json:"last_error,omitempty"`
+	}
+	s.store.ReadState(func(st *store.State) {
+		resp.Trackers = append([]string(nil), st.CachedTrackers...)
+		resp.LastSync = st.TrackerLastSync
+		resp.LastError = st.TrackerLastError
+	})
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSyncTrackers(w http.ResponseWriter, r *http.Request) {
+	res, err := s.tracker.SyncNow(r.Context())
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSyncRSS(w http.ResponseWriter, r *http.Request) {
+	res, err := s.rss.SyncNow(r.Context())
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleResetMonthly(w http.ResponseWriter, r *http.Request) {
+	if err := s.engine.ResetMonthlyUsage(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+	return dec.Decode(dst)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
