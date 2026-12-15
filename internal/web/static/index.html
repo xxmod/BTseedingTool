@@ -373,7 +373,13 @@
               <div class="field">
                 <label class="check-inline">
                   <input id="cfg-rss-enabled" type="checkbox">
-                  <span>启用定时自动拉取公开种子</span>
+                  <span>启用定时自动拉取种子</span>
+                </label>
+              </div>
+              <div class="field">
+                <label class="check-inline">
+                  <input id="cfg-rss-prioritize" type="checkbox">
+                  <span>按“高下载者 / 低做种者”自动优先选种</span>
                 </label>
               </div>
               <div class="field">
@@ -383,6 +389,18 @@
               <div class="field">
                 <label class="field-label" for="cfg-rss-max-add">单次同步最多拉取数量</label>
                 <input id="cfg-rss-max-add" type="number" min="1" class="input">
+              </div>
+              <div class="field">
+                <label class="field-label" for="cfg-rss-min-seeders">最少做种者数 (避免 0 做种死种，0 = 不限)</label>
+                <input id="cfg-rss-min-seeders" type="number" min="0" class="input">
+              </div>
+              <div class="field">
+                <label class="field-label" for="cfg-rss-min-leechers">最少下载者数 (仅对含人数源生效，0 = 不限)</label>
+                <input id="cfg-rss-min-leechers" type="number" min="0" class="input">
+              </div>
+              <div class="field">
+                <label class="field-label" for="cfg-rss-max-seeders">最多做种者数 (避开扎堆老种，0 = 不限)</label>
+                <input id="cfg-rss-max-seeders" type="number" min="0" class="input">
               </div>
             </div>
 

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -132,14 +133,17 @@ func (f *Fetcher) SyncNow(ctx context.Context) (SyncResult, error) {
 
 	var added, skipped int
 	var errs []string
-	stopAdding := false
+
+	type candidate struct {
+		feed config.RSSFeed
+		item FeedItem
+	}
+	candidates := make([]candidate, 0, 32)
+	seenInBatch := make(map[string]struct{})
 
 	for _, feed := range cfg.RSSFeeds {
 		if !feed.Enabled || strings.TrimSpace(feed.URL) == "" {
 			continue
-		}
-		if stopAdding || added >= maxAdd {
-			break
 		}
 
 		items, err := f.fetchFeed(ctx, feed)
@@ -148,21 +152,22 @@ func (f *Fetcher) SyncNow(ctx context.Context) (SyncResult, error) {
 			continue
 		}
 
-		reqOpts := engine.RequestOptions{
-			Cookie:    feed.Cookie,
-			UserAgent: feed.UserAgent,
-		}
-
 		for _, item := range items {
-			if added >= maxAdd || stopAdding {
-				break
-			}
 			if f.isSeen(item.DedupeKey) {
 				skipped++
 				continue
 			}
+			if _, dup := seenInBatch[item.DedupeKey]; dup {
+				continue
+			}
+			seenInBatch[item.DedupeKey] = struct{}{}
 
-			// Fast-reject oversized items advertised in feed metadata before downloading .torrent.
+			if !MatchesPeerFilter(item, cfg.RSSMinSeeders, cfg.RSSMinLeechers, cfg.RSSMaxSeeders) {
+				skipped++
+				continue
+			}
+
+			// Fast-reject oversized items advertised in feed metadata before ranking/downloading.
 			if item.ExpectedSize > 0 {
 				if preErr := f.adder.PrecheckExpectedSize(item.ExpectedSize, "rss"); preErr != nil {
 					if errors.Is(preErr, engine.ErrTorrentTooLarge) {
@@ -172,40 +177,72 @@ func (f *Fetcher) SyncNow(ctx context.Context) (SyncResult, error) {
 					}
 					if errors.Is(preErr, engine.ErrMonthlyLimitTripped) {
 						errs = append(errs, preErr.Error())
-						stopAdding = true
 						break
 					}
 				}
 			}
 
-			var addErr error
-			if item.IsMagnet {
-				_, addErr = f.adder.AddMagnet(item.Target, "rss", feed.ID)
-			} else {
-				_, addErr = f.adder.AddTorrentURLWithOptions(ctx, item.Target, "rss", feed.ID, reqOpts)
-			}
+			candidates = append(candidates, candidate{feed: feed, item: item})
+		}
+	}
 
-			if addErr == nil {
-				f.markSeen(item.DedupeKey)
-				added++
-				slog.Info("feed added torrent", "feed", feed.Name, "title", item.Title)
-				continue
+	if cfg.RSSPrioritizePeers && len(candidates) > 1 {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			ti, si := itemPriority(candidates[i].item)
+			tj, sj := itemPriority(candidates[j].item)
+			if ti != tj {
+				return ti > tj
 			}
+			if si != sj {
+				return si > sj
+			}
+			return false
+		})
+	}
 
-			switch {
-			case errors.Is(addErr, engine.ErrAlreadyExists), errors.Is(addErr, engine.ErrTorrentTooLarge):
-				f.markSeen(item.DedupeKey)
-				skipped++
-			case errors.Is(addErr, engine.ErrDiskQuotaFull),
-				errors.Is(addErr, engine.ErrDiskProtectedFull),
-				errors.Is(addErr, engine.ErrMaxTorrentsReached),
-				errors.Is(addErr, engine.ErrMonthlyLimitTripped):
-				errs = append(errs, addErr.Error())
-				stopAdding = true
-			default:
-				skipped++
-				slog.Warn("feed item add failed", "feed", feed.Name, "title", item.Title, "target", SanitizeURL(item.Target), "err", addErr)
-			}
+	for _, cand := range candidates {
+		if added >= maxAdd {
+			break
+		}
+		feed := cand.feed
+		item := cand.item
+		reqOpts := engine.RequestOptions{
+			Cookie:    feed.Cookie,
+			UserAgent: feed.UserAgent,
+		}
+
+		var addErr error
+		if item.IsMagnet {
+			_, addErr = f.adder.AddMagnet(item.Target, "rss", feed.ID)
+		} else {
+			_, addErr = f.adder.AddTorrentURLWithOptions(ctx, item.Target, "rss", feed.ID, reqOpts)
+		}
+
+		if addErr == nil {
+			f.markSeen(item.DedupeKey)
+			added++
+			slog.Info("feed added torrent",
+				"feed", feed.Name,
+				"title", item.Title,
+				"seeders", item.Seeders,
+				"leechers", item.Leechers,
+			)
+			continue
+		}
+
+		switch {
+		case errors.Is(addErr, engine.ErrAlreadyExists), errors.Is(addErr, engine.ErrTorrentTooLarge):
+			f.markSeen(item.DedupeKey)
+			skipped++
+		case errors.Is(addErr, engine.ErrDiskQuotaFull),
+			errors.Is(addErr, engine.ErrDiskProtectedFull),
+			errors.Is(addErr, engine.ErrMaxTorrentsReached),
+			errors.Is(addErr, engine.ErrMonthlyLimitTripped):
+			errs = append(errs, addErr.Error())
+			added = maxAdd // stop adding more in this round
+		default:
+			skipped++
+			slog.Warn("feed item add failed", "feed", feed.Name, "title", item.Title, "target", SanitizeURL(item.Target), "err", addErr)
 		}
 	}
 

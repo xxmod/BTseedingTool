@@ -285,17 +285,133 @@ func TestSanitizeURLAndCookieForwarding(t *testing.T) {
 }
 
 type recordingAdder struct {
-	onURL func(opts engine.RequestOptions)
+	onURL    func(opts engine.RequestOptions)
+	added    []string
 }
 
 func (r *recordingAdder) IsMonthlyTripped() (bool, string)               { return false, "" }
 func (r *recordingAdder) PrecheckExpectedSize(int64, string) error       { return nil }
-func (r *recordingAdder) AddMagnet(string, string, string) (*store.TorrentRecord, error) {
+func (r *recordingAdder) AddMagnet(u, _, _ string) (*store.TorrentRecord, error) {
+	r.added = append(r.added, u)
 	return &store.TorrentRecord{}, nil
 }
-func (r *recordingAdder) AddTorrentURLWithOptions(_ context.Context, _, _, _ string, opts engine.RequestOptions) (*store.TorrentRecord, error) {
+func (r *recordingAdder) AddTorrentURLWithOptions(_ context.Context, u, _, _ string, opts engine.RequestOptions) (*store.TorrentRecord, error) {
+	r.added = append(r.added, u)
 	if r.onURL != nil {
 		r.onURL(opts)
 	}
 	return &store.TorrentRecord{}, nil
+}
+
+func TestPeerExtractionRankingAndSyncSelection(t *testing.T) {
+	// 1. Torznab peers - seeders derivation
+	torznabXML := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel><item>
+    <title>Torznab Hot</title>
+    <guid>t-hot</guid>
+    <torznab:attr name="infohash" value="1111111111111111111111111111111111111111"/>
+    <torznab:attr name="seeders" value="4"/>
+    <torznab:attr name="peers" value="54"/>
+  </item></channel>
+</rss>`)
+	items, err := ParseSource(torznabXML, "application/xml", "")
+	if err != nil || len(items) != 1 || items[0].Seeders != 4 || items[0].Leechers != 50 {
+		t.Fatalf("expected seeders=4 leechers=50, got items=%+v err=%v", items, err)
+	}
+
+	// 2. Direct ranking order check
+	list := []FeedItem{
+		{Title: "dead_zero_seeders", Seeders: 0, Leechers: 30},
+		{Title: "zero_leechers", Seeders: 10, Leechers: 0},
+		{Title: "unknown_stats", Seeders: -1, Leechers: -1},
+		{Title: "crowded_old", Seeders: 500, Leechers: 50},
+		{Title: "small_new", Seeders: 1, Leechers: 5},
+		{Title: "big_hot", Seeders: 10, Leechers: 100},
+		{Title: "best_ratio_hot", Seeders: 2, Leechers: 50},
+	}
+	RankItems(list)
+	gotOrder := make([]string, len(list))
+	for i, it := range list {
+		gotOrder[i] = it.Title
+	}
+	wantOrder := []string{
+		"best_ratio_hot",
+		"big_hot",
+		"small_new",
+		"crowded_old",
+		"unknown_stats",
+		"zero_leechers",
+		"dead_zero_seeders",
+	}
+	for i := range wantOrder {
+		if gotOrder[i] != wantOrder[i] {
+			t.Fatalf("rank mismatch at %d: got %v, want %v", i, gotOrder, wantOrder)
+		}
+	}
+
+	// 3. End-to-end Fetcher SyncNow selects top 2 high-leecher/low-seeder items and filters dead/crowded ones.
+	nyaaFeed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:nyaa="https://nyaa.si/xmlns/nyaa">
+  <channel>
+    <item>
+      <title>Dead Torrent</title>
+      <guid>g1</guid>
+      <link>https://nyaa.si/download/1.torrent</link>
+      <nyaa:seeders>0</nyaa:seeders>
+      <nyaa:leechers>40</nyaa:leechers>
+    </item>
+    <item>
+      <title>Overcrowded Old</title>
+      <guid>g2</guid>
+      <link>https://nyaa.si/download/2.torrent</link>
+      <nyaa:seeders>300</nyaa:seeders>
+      <nyaa:leechers>5</nyaa:leechers>
+    </item>
+    <item>
+      <title>Hot Release A</title>
+      <guid>g3</guid>
+      <link>https://nyaa.si/download/3.torrent</link>
+      <nyaa:seeders>2</nyaa:seeders>
+      <nyaa:leechers>60</nyaa:leechers>
+    </item>
+    <item>
+      <title>Hot Release B</title>
+      <guid>g4</guid>
+      <link>https://nyaa.si/download/4.torrent</link>
+      <nyaa:seeders>5</nyaa:seeders>
+      <nyaa:leechers>80</nyaa:leechers>
+    </item>
+  </channel>
+</rss>`))
+	}))
+	defer nyaaFeed.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.Config()
+	cfg.RSSMaxAddPerSync = 2
+	cfg.RSSPrioritizePeers = true
+	cfg.RSSMinSeeders = 1
+	cfg.RSSMaxSeeders = 100
+	cfg.RSSFeeds = []config.RSSFeed{
+		{ID: "nyaa-test", Name: "Nyaa Test", URL: nyaaFeed.URL, Enabled: true},
+	}
+	if err := st.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &recordingAdder{}
+	f := NewFetcher(st, rec)
+	res, err := f.SyncNow(context.Background())
+	if err != nil || res.AddedCount != 2 {
+		t.Fatalf("SyncNow failed: res=%+v err=%v", res, err)
+	}
+	if len(rec.added) != 2 || rec.added[0] != "https://nyaa.si/download/3.torrent" || rec.added[1] != "https://nyaa.si/download/4.torrent" {
+		t.Fatalf("expected hot releases 3 then 4, got %v", rec.added)
+	}
 }

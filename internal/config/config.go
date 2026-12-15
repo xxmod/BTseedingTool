@@ -66,6 +66,10 @@ type Config struct {
 	RSSEnabled         bool      `json:"rss_enabled"`
 	RSSIntervalMinutes int       `json:"rss_interval_minutes"`
 	RSSMaxAddPerSync   int       `json:"rss_max_add_per_sync"`
+	RSSPrioritizePeers bool      `json:"rss_prioritize_peers"`
+	RSSMinSeeders      int       `json:"rss_min_seeders"`
+	RSSMinLeechers     int       `json:"rss_min_leechers"`
+	RSSMaxSeeders      int       `json:"rss_max_seeders"`
 	RSSFeeds           []RSSFeed `json:"rss_feeds"`
 }
 
@@ -184,6 +188,10 @@ func Default(dataDir string) Config {
 		RSSEnabled:             true,
 		RSSIntervalMinutes:     60,
 		RSSMaxAddPerSync:       3,
+		RSSPrioritizePeers:     true,
+		RSSMinSeeders:          1,
+		RSSMinLeechers:         0,
+		RSSMaxSeeders:          0,
 		RSSFeeds:               DefaultRSSFeeds(),
 	}
 }
@@ -234,6 +242,9 @@ func (c *Config) Normalize(dataDir string) error {
 	}
 	if c.RSSMaxAddPerSync <= 0 {
 		c.RSSMaxAddPerSync = 3
+	}
+	if c.RSSMinSeeders < 0 || c.RSSMinLeechers < 0 || c.RSSMaxSeeders < 0 {
+		return errors.New("选种做种者/下载者阈值不能为负数")
 	}
 	if len(c.TrackerPresets) == 0 {
 		c.TrackerPresets = DefaultTrackerPresets()

@@ -424,8 +424,12 @@
     $('cfg-tracker-hours').value = cfg.tracker_sync_hours;
 
     $('cfg-rss-enabled').checked = !!cfg.rss_enabled;
+    $('cfg-rss-prioritize').checked = cfg.rss_prioritize_peers !== false;
     $('cfg-rss-interval').value = cfg.rss_interval_minutes;
     $('cfg-rss-max-add').value = cfg.rss_max_add_per_sync;
+    $('cfg-rss-min-seeders').value = cfg.rss_min_seeders || 0;
+    $('cfg-rss-min-leechers').value = cfg.rss_min_leechers || 0;
+    $('cfg-rss-max-seeders').value = cfg.rss_max_seeders || 0;
 
     renderTrackerPresets();
     renderRSSFeeds();
@@ -513,8 +517,12 @@
       manual_trackers: splitLines($('cfg-manual-trackers').value),
       tracker_sync_hours: Number($('cfg-tracker-hours').value) || 24,
       rss_enabled: $('cfg-rss-enabled').checked,
+      rss_prioritize_peers: $('cfg-rss-prioritize').checked,
       rss_interval_minutes: Number($('cfg-rss-interval').value) || 60,
       rss_max_add_per_sync: Number($('cfg-rss-max-add').value) || 3,
+      rss_min_seeders: Number($('cfg-rss-min-seeders').value) || 0,
+      rss_min_leechers: Number($('cfg-rss-min-leechers').value) || 0,
+      rss_max_seeders: Number($('cfg-rss-max-seeders').value) || 0,
       rss_feeds: feeds,
     };
 

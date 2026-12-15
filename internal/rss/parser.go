@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -35,6 +37,8 @@ var (
 	hex40Re       = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 	hex64Re       = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	base32Re      = regexp.MustCompile(`^[A-Z2-7a-z]{32}$`)
+	descSeedersRe = regexp.MustCompile(`(?i)\b(?:seeders?|seeds?)\s*[:：=]\s*(\d+)`)
+	descLeechRe   = regexp.MustCompile(`(?i)\b(?:leechers?|leech(?:ing)?)\s*[:：=]\s*(\d+)`)
 )
 
 // FeedItem represents a parsed torrent entry from RSS, Atom, JSON, HTML, or plain text sources.
@@ -44,6 +48,8 @@ type FeedItem struct {
 	IsMagnet     bool
 	DedupeKey    string
 	ExpectedSize int64
+	Seeders      int // -1 if not provided by source
+	Leechers     int // -1 if not provided by source
 }
 
 // ParseFeed parses RSS/Atom XML with UTF-8/non-UTF-8 encoding detection (kept for backward compatibility).
@@ -122,6 +128,9 @@ type rawXMLItem struct {
 	magnetURI     string
 	infoHash      string
 	sizeBytes     int64
+	seeders       int
+	leechers      int
+	peers         int
 	body          strings.Builder
 }
 
@@ -162,7 +171,7 @@ func parseXMLFeed(data []byte, baseURL string) ([]FeedItem, error) {
 		case xml.StartElement:
 			local := strings.ToLower(t.Name.Local)
 			if cur == nil && (local == "item" || local == "entry") {
-				cur = &rawXMLItem{}
+				cur = &rawXMLItem{seeders: -1, leechers: -1, peers: -1}
 				depthInItem = 1
 				elemStack = elemStack[:0]
 				continue
@@ -258,6 +267,18 @@ func parseXMLFeed(data []byte, baseURL string) ([]FeedItem, error) {
 				if sz := parseSize(text); sz > 0 && cur.sizeBytes == 0 {
 					cur.sizeBytes = sz
 				}
+			case "seeders", "seeds":
+				if n, ok := parseNonNegInt(text); ok && cur.seeders < 0 {
+					cur.seeders = n
+				}
+			case "leechers", "leech":
+				if n, ok := parseNonNegInt(text); ok && cur.leechers < 0 {
+					cur.leechers = n
+				}
+			case "peers":
+				if n, ok := parseNonNegInt(text); ok && cur.peers < 0 {
+					cur.peers = n
+				}
 			case "description", "summary", "content", "encoded":
 				cur.body.WriteString(text)
 				cur.body.WriteByte(' ')
@@ -304,6 +325,18 @@ func applyTorznabAttr(cur *rawXMLItem, name, val string) {
 		if cur.enclosureURL == "" {
 			cur.enclosureURL = val
 		}
+	case "seeders", "seeds":
+		if n, ok := parseNonNegInt(val); ok {
+			cur.seeders = n
+		}
+	case "leechers", "leech":
+		if n, ok := parseNonNegInt(val); ok {
+			cur.leechers = n
+		}
+	case "peers":
+		if n, ok := parseNonNegInt(val); ok {
+			cur.peers = n
+		}
 	}
 }
 
@@ -316,6 +349,38 @@ func buildXMLFeedItem(cur *rawXMLItem, baseURL string) (FeedItem, bool) {
 	target, isMag := resolveXMLTarget(cur, baseURL)
 	if target == "" {
 		return FeedItem{}, false
+	}
+
+	seeders := cur.seeders
+	leechers := cur.leechers
+	// In Torznab, "peers" is typically seeders + leechers.
+	if leechers < 0 && cur.peers >= 0 {
+		if seeders >= 0 {
+			leechers = cur.peers - seeders
+			if leechers < 0 {
+				leechers = 0
+			}
+		} else {
+			leechers = cur.peers
+		}
+	}
+	// Fallback parse from description if explicit tags were missing.
+	if seeders < 0 || leechers < 0 {
+		body := cur.body.String()
+		if seeders < 0 {
+			if m := descSeedersRe.FindStringSubmatch(body); len(m) == 2 {
+				if n, ok := parseNonNegInt(m[1]); ok {
+					seeders = n
+				}
+			}
+		}
+		if leechers < 0 {
+			if m := descLeechRe.FindStringSubmatch(body); len(m) == 2 {
+				if n, ok := parseNonNegInt(m[1]); ok {
+					leechers = n
+				}
+			}
+		}
 	}
 
 	key := strings.TrimSpace(cur.guid)
@@ -338,6 +403,8 @@ func buildXMLFeedItem(cur *rawXMLItem, baseURL string) (FeedItem, bool) {
 		IsMagnet:     isMag,
 		DedupeKey:    key,
 		ExpectedSize: size,
+		Seeders:      seeders,
+		Leechers:     leechers,
 	}, true
 }
 
@@ -452,6 +519,17 @@ func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 	title := firstString(m, "title", "Title", "name", "Name")
 	guid := firstString(m, "id", "guid", "Guid", "uid", "identifier")
 	size := firstSize(m, "size", "Size", "size_bytes", "item_size", "length", "content_length")
+	seeders := firstInt(m, "seeders", "Seeders", "seeds", "Seeds")
+	leechers := firstInt(m, "leechers", "Leechers", "leech", "Leech")
+	if leechers < 0 {
+		if peers := firstInt(m, "peers", "Peers"); peers >= 0 {
+			if seeders >= 0 && peers >= seeders {
+				leechers = peers - seeders
+			} else {
+				leechers = peers
+			}
+		}
+	}
 
 	// Check magnet first if explicitly provided.
 	if mag := firstString(m, "magnet", "magnet_uri", "magnetUri", "MagnetUri", "magnet_url", "magnetUrl"); mag != "" {
@@ -460,7 +538,7 @@ func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 			if key == "" {
 				key = norm
 			}
-			return FeedItem{Title: fallbackTitle(title, norm), Target: norm, IsMagnet: true, DedupeKey: key, ExpectedSize: size}, true
+			return FeedItem{Title: fallbackTitle(title, norm), Target: norm, IsMagnet: true, DedupeKey: key, ExpectedSize: size, Seeders: seeders, Leechers: leechers}, true
 		}
 	}
 
@@ -476,21 +554,21 @@ func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 			if key == "" {
 				key = u
 			}
-			return FeedItem{Title: fallbackTitle(title, u), Target: u, IsMagnet: true, DedupeKey: key, ExpectedSize: size}, true
+			return FeedItem{Title: fallbackTitle(title, u), Target: u, IsMagnet: true, DedupeKey: key, ExpectedSize: size, Seeders: seeders, Leechers: leechers}, true
 		}
 		if archURL, ok := engine.ArchiveDetailsToTorrent(u); ok {
 			key := guid
 			if key == "" {
 				key = archURL
 			}
-			return FeedItem{Title: fallbackTitle(title, archURL), Target: archURL, IsMagnet: false, DedupeKey: key, ExpectedSize: size}, true
+			return FeedItem{Title: fallbackTitle(title, archURL), Target: archURL, IsMagnet: false, DedupeKey: key, ExpectedSize: size, Seeders: seeders, Leechers: leechers}, true
 		}
 		if k == "torrent_url" || k == "torrentUrl" || k == "download_url" || k == "downloadUrl" || k == "enclosure_url" || looksLikeTorrentDownloadURL(u) {
 			key := guid
 			if key == "" {
 				key = u
 			}
-			return FeedItem{Title: fallbackTitle(title, u), Target: u, IsMagnet: false, DedupeKey: key, ExpectedSize: size}, true
+			return FeedItem{Title: fallbackTitle(title, u), Target: u, IsMagnet: false, DedupeKey: key, ExpectedSize: size, Seeders: seeders, Leechers: leechers}, true
 		}
 	}
 
@@ -503,6 +581,8 @@ func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 			IsMagnet:     false,
 			DedupeKey:    "archive:" + ident,
 			ExpectedSize: size,
+			Seeders:      seeders,
+			Leechers:     leechers,
 		}, true
 	}
 
@@ -513,7 +593,7 @@ func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 			if key == "" {
 				key = strings.ToLower(h)
 			}
-			return FeedItem{Title: fallbackTitle(title, mag), Target: mag, IsMagnet: true, DedupeKey: key, ExpectedSize: size}, true
+			return FeedItem{Title: fallbackTitle(title, mag), Target: mag, IsMagnet: true, DedupeKey: key, ExpectedSize: size, Seeders: seeders, Leechers: leechers}, true
 		}
 	}
 	return FeedItem{}, false
@@ -550,6 +630,8 @@ func parseHTMLSource(doc, baseURL string) []FeedItem {
 					Target:    resolved,
 					IsMagnet:  true,
 					DedupeKey: resolved,
+					Seeders:   -1,
+					Leechers:  -1,
 				})
 			}
 			continue
@@ -562,6 +644,8 @@ func parseHTMLSource(doc, baseURL string) []FeedItem {
 					Target:    resolved,
 					IsMagnet:  false,
 					DedupeKey: resolved,
+					Seeders:   -1,
+					Leechers:  -1,
 				})
 			}
 		}
@@ -576,6 +660,8 @@ func parseHTMLSource(doc, baseURL string) []FeedItem {
 				Target:    m,
 				IsMagnet:  true,
 				DedupeKey: m,
+				Seeders:   -1,
+				Leechers:  -1,
 			})
 		}
 	}
@@ -598,6 +684,8 @@ func parsePlainTextSource(text, baseURL string) []FeedItem {
 				Target:    norm,
 				IsMagnet:  true,
 				DedupeKey: norm,
+				Seeders:   -1,
+				Leechers:  -1,
 			})
 			continue
 		}
@@ -608,6 +696,8 @@ func parsePlainTextSource(text, baseURL string) []FeedItem {
 				Target:    u,
 				IsMagnet:  false,
 				DedupeKey: u,
+				Seeders:   -1,
+				Leechers:  -1,
 			})
 		}
 	}
@@ -887,4 +977,94 @@ func isArchiveOrgURL(baseURL string, m map[string]any) bool {
 		return true
 	}
 	return false
+}
+
+func parseNonNegInt(s string) (int, bool) {
+	s = strings.TrimSpace(strings.ReplaceAll(s, ",", ""))
+	if s == "" {
+		return -1, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return -1, false
+	}
+	return n, true
+}
+
+func firstInt(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok {
+			continue
+		}
+		switch val := v.(type) {
+		case float64:
+			if val >= 0 {
+				return int(val)
+			}
+		case string:
+			if n, ok := parseNonNegInt(val); ok {
+				return n
+			}
+		}
+	}
+	return -1
+}
+
+// MatchesPeerFilter checks optional seeder/leecher thresholds without penalizing sources that omit peer counts (-1).
+func MatchesPeerFilter(it FeedItem, minSeeders, minLeechers, maxSeeders int) bool {
+	if it.Seeders >= 0 {
+		if minSeeders > 0 && it.Seeders < minSeeders {
+			return false
+		}
+		if maxSeeders > 0 && it.Seeders > maxSeeders {
+			return false
+		}
+	}
+	if it.Leechers >= 0 {
+		if minLeechers > 0 && it.Leechers < minLeechers {
+			return false
+		}
+	}
+	return true
+}
+
+// itemPriority classifies a feed item into a tier and score favoring high leechers & low (but non-zero) seeders.
+// Tier 3: known active leechers with non-zero (or unknown) seeders -> ranked by leechers / seeders^0.7
+// Tier 2: sources without peer stats -> preserve feed recency order
+// Tier 1: known seeders > 0 with 0 (or unknown) leechers -> prefer fewer seeders
+// Tier 0: known 0 seeders (dead/stalled) -> lowest priority
+func itemPriority(it FeedItem) (tier int, score float64) {
+	if it.Seeders == 0 {
+		return 0, float64(it.Leechers)
+	}
+	if it.Leechers > 0 {
+		if it.Seeders > 0 {
+			return 3, float64(it.Leechers) / math.Pow(float64(it.Seeders), 0.7)
+		}
+		return 3, float64(it.Leechers) * 0.5
+	}
+	if it.Seeders < 0 && it.Leechers < 0 {
+		return 2, 0
+	}
+	// Seeders > 0, Leechers == 0 (or unknown)
+	if it.Seeders > 0 {
+		return 1, 1.0 / float64(it.Seeders)
+	}
+	return 2, 0
+}
+
+// RankItems stably sorts items by high-leecher / low-seeder upload potential.
+func RankItems(items []FeedItem) {
+	sort.SliceStable(items, func(i, j int) bool {
+		ti, si := itemPriority(items[i])
+		tj, sj := itemPriority(items[j])
+		if ti != tj {
+			return ti > tj
+		}
+		if si != sj {
+			return si > sj
+		}
+		return false
+	})
 }
