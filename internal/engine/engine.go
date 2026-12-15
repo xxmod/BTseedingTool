@@ -233,9 +233,10 @@ func (e *Engine) IsMonthlyTripped() (bool, string) {
 }
 
 var (
-	hex40Re  = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
-	hex64Re  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	base32Re = regexp.MustCompile(`^[A-Z2-7a-z]{32}$`)
+	hex40Re          = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	hex64Re          = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	base32Re         = regexp.MustCompile(`^[A-Z2-7a-z]{32}$`)
+	archiveDetailsRe = regexp.MustCompile(`^https?://(?:www\.)?archive\.org/details/([A-Za-z0-9._\-]+)(?:/.*)?$`)
 )
 
 // RequestOptions carries optional HTTP headers (e.g. PT site Cookie/User-Agent) for downloading .torrent files.
@@ -244,7 +245,22 @@ type RequestOptions struct {
 	UserAgent string
 }
 
-// NormalizeTarget converts magnet URIs, bare v1/v2 infohashes (hex40, base32, hex64) or HTTP URLs into a canonical target.
+// ArchiveDetailsToTorrent converts an archive.org/details/<id> URL into its canonical _archive.torrent download URL.
+func ArchiveDetailsToTorrent(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexAny(s, "?#"); idx > 0 {
+		s = s[:idx]
+	}
+	m := archiveDetailsRe.FindStringSubmatch(s)
+	if len(m) != 2 {
+		return "", false
+	}
+	id := m[1]
+	return fmt.Sprintf("https://archive.org/download/%s/%s_archive.torrent", url.PathEscape(id), url.PathEscape(id)), true
+}
+
+// NormalizeTarget converts magnet URIs, bare v1/v2 infohashes (hex40, base32, hex64),
+// archive.org details URLs, or HTTP URLs into a canonical target.
 func NormalizeTarget(raw string) (target string, isMagnet bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -262,6 +278,9 @@ func NormalizeTarget(raw string) (target string, isMagnet bool) {
 	}
 	if hex64Re.MatchString(s) {
 		return "magnet:?xt=urn:btmh:1220" + strings.ToLower(s), true
+	}
+	if archURL, ok := ArchiveDetailsToTorrent(s); ok {
+		return archURL, false
 	}
 	return s, false
 }

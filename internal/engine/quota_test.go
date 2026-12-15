@@ -156,6 +156,10 @@ func TestNormalizeTarget(t *testing.T) {
 	if got, ok := NormalizeTarget(h64); !ok || got != "magnet:?xt=urn:btmh:1220"+h64 {
 		t.Fatalf("hex64 v2 failed: got=%q ok=%v", got, ok)
 	}
+	// Internet Archive details page -> canonical _archive.torrent URL
+	if got, ok := NormalizeTarget("https://archive.org/details/BigBuckBunny_328?tab=about"); ok || got != "https://archive.org/download/BigBuckBunny_328/BigBuckBunny_328_archive.torrent" {
+		t.Fatalf("archive.org details failed: got=%q ok=%v", got, ok)
+	}
 	// HTTP URL -> not magnet
 	if got, ok := NormalizeTarget("https://pt.example.org/download.php?id=1"); ok || got != "https://pt.example.org/download.php?id=1" {
 		t.Fatalf("http url failed: got=%q ok=%v", got, ok)

@@ -371,7 +371,7 @@ func resolveXMLTarget(cur *rawXMLItem, baseURL string) (string, bool) {
 		}
 	}
 
-	// 4. Direct <link> pointing to magnet or torrent download (skip details.php pages).
+	// 4. Direct <link> pointing to magnet, torrent download, or Internet Archive details page.
 	if cur.linkURL != "" {
 		u := resolveURL(baseURL, cur.linkURL)
 		if strings.HasPrefix(strings.ToLower(u), "magnet:") {
@@ -379,6 +379,14 @@ func resolveXMLTarget(cur *rawXMLItem, baseURL string) (string, bool) {
 		}
 		if looksLikeTorrentDownloadURL(u) {
 			return u, false
+		}
+		if archURL, ok := engine.ArchiveDetailsToTorrent(u); ok {
+			return archURL, false
+		}
+	}
+	if cur.guid != "" {
+		if archURL, ok := engine.ArchiveDetailsToTorrent(cur.guid); ok {
+			return archURL, false
 		}
 	}
 
@@ -431,8 +439,8 @@ func walkJSONObjects(v any, baseURL string, out *[]FeedItem) {
 		if fi, ok := extractFromJSONMap(node, baseURL); ok {
 			*out = append(*out, fi)
 		}
-		// Recurse into common list containers (JSON Feed "items", Jackett "Results", YTS "movies"/"torrents", etc.).
-		for _, key := range []string{"items", "data", "results", "Results", "torrents", "movies", "list", "entries"} {
+		// Recurse into common list containers (JSON Feed "items", Jackett "Results", YTS "movies"/"torrents", Archive.org "response.docs").
+		for _, key := range []string{"items", "data", "results", "Results", "torrents", "movies", "list", "entries", "response", "docs"} {
 			if child, ok := node[key]; ok {
 				walkJSONObjects(child, baseURL, out)
 			}
@@ -442,8 +450,8 @@ func walkJSONObjects(v any, baseURL string, out *[]FeedItem) {
 
 func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 	title := firstString(m, "title", "Title", "name", "Name")
-	guid := firstString(m, "id", "guid", "Guid", "uid")
-	size := firstSize(m, "size", "Size", "size_bytes", "length", "content_length")
+	guid := firstString(m, "id", "guid", "Guid", "uid", "identifier")
+	size := firstSize(m, "size", "Size", "size_bytes", "item_size", "length", "content_length")
 
 	// Check magnet first if explicitly provided.
 	if mag := firstString(m, "magnet", "magnet_uri", "magnetUri", "MagnetUri", "magnet_url", "magnetUrl"); mag != "" {
@@ -456,7 +464,7 @@ func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 		}
 	}
 
-	// Check explicit torrent download URL.
+	// Check explicit torrent download URL or Archive.org details URL.
 	for _, k := range []string{"torrent_url", "torrentUrl", "download_url", "downloadUrl", "Link", "enclosure_url", "url", "link"} {
 		u := firstString(m, k)
 		if u == "" {
@@ -470,6 +478,13 @@ func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 			}
 			return FeedItem{Title: fallbackTitle(title, u), Target: u, IsMagnet: true, DedupeKey: key, ExpectedSize: size}, true
 		}
+		if archURL, ok := engine.ArchiveDetailsToTorrent(u); ok {
+			key := guid
+			if key == "" {
+				key = archURL
+			}
+			return FeedItem{Title: fallbackTitle(title, archURL), Target: archURL, IsMagnet: false, DedupeKey: key, ExpectedSize: size}, true
+		}
 		if k == "torrent_url" || k == "torrentUrl" || k == "download_url" || k == "downloadUrl" || k == "enclosure_url" || looksLikeTorrentDownloadURL(u) {
 			key := guid
 			if key == "" {
@@ -477,6 +492,18 @@ func extractFromJSONMap(m map[string]any, baseURL string) (FeedItem, bool) {
 			}
 			return FeedItem{Title: fallbackTitle(title, u), Target: u, IsMagnet: false, DedupeKey: key, ExpectedSize: size}, true
 		}
+	}
+
+	// Internet Archive advancedsearch JSON docs carry "identifier" (and optionally "item_size").
+	if ident := firstString(m, "identifier"); ident != "" && isArchiveOrgURL(baseURL, m) {
+		archURL := fmt.Sprintf("https://archive.org/download/%s/%s_archive.torrent", url.PathEscape(ident), url.PathEscape(ident))
+		return FeedItem{
+			Title:        fallbackTitle(title, ident),
+			Target:       archURL,
+			IsMagnet:     false,
+			DedupeKey:    "archive:" + ident,
+			ExpectedSize: size,
+		}, true
 	}
 
 	// Check bare infohash (e.g. YTS API).
@@ -845,4 +872,19 @@ func minInt(a, b int) int {
 	return b
 }
 
-var _ = fmt.Sprintf
+func isArchiveOrgURL(baseURL string, m map[string]any) bool {
+	if strings.Contains(strings.ToLower(baseURL), "archive.org") {
+		return true
+	}
+	// Also recognize Archive.org advancedsearch JSON docs even when parsed offline without baseURL.
+	if _, ok := m["item_size"]; ok {
+		return true
+	}
+	if _, ok := m["mediatype"]; ok {
+		return true
+	}
+	if _, ok := m["collection"]; ok {
+		return true
+	}
+	return false
+}

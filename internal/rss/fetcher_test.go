@@ -186,6 +186,51 @@ func TestParseGBKJSONHTMLAndPlainText(t *testing.T) {
 	}
 }
 
+func TestParseInternetArchive(t *testing.T) {
+	// 1. Archive.org collection-rss.php (items link to /details/<id>)
+	archRSS := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Internet Archive Collection</title>
+    <item>
+      <title>Sintel Open Movie</title>
+      <link>https://archive.org/details/Sintel_2010</link>
+      <guid>https://archive.org/details/Sintel_2010</guid>
+    </item>
+  </channel>
+</rss>`)
+	rItems, err := ParseSource(archRSS, "application/rss+xml", "https://archive.org/services/collection-rss.php?collection=opensource_movies")
+	if err != nil || len(rItems) != 1 {
+		t.Fatalf("Archive.org RSS parse failed: items=%+v err=%v", rItems, err)
+	}
+	want := "https://archive.org/download/Sintel_2010/Sintel_2010_archive.torrent"
+	if rItems[0].IsMagnet || rItems[0].Target != want {
+		t.Fatalf("expected %s, got %+v", want, rItems[0])
+	}
+
+	// 2. Archive.org advancedsearch.php?output=json
+	archJSON := []byte(`{
+		"response": {
+			"numFound": 1,
+			"docs": [
+				{
+					"identifier": "BigBuckBunny_328",
+					"title": "Big Buck Bunny",
+					"item_size": 734003200
+				}
+			]
+		}
+	}`)
+	jItems, err := ParseSource(archJSON, "application/json", "https://archive.org/advancedsearch.php?output=json")
+	if err != nil || len(jItems) != 1 {
+		t.Fatalf("Archive.org JSON parse failed: items=%+v err=%v", jItems, err)
+	}
+	wantJSON := "https://archive.org/download/BigBuckBunny_328/BigBuckBunny_328_archive.torrent"
+	if jItems[0].IsMagnet || jItems[0].Target != wantJSON || jItems[0].ExpectedSize != 734003200 {
+		t.Fatalf("unexpected Archive.org JSON item: %+v", jItems[0])
+	}
+}
+
 func TestSanitizeURLAndCookieForwarding(t *testing.T) {
 	sanitized := SanitizeURL("https://pt.example.org/download.php?id=10&passkey=mysecret&token=abc")
 	if strings.Contains(sanitized, "mysecret") || strings.Contains(sanitized, "abc") {

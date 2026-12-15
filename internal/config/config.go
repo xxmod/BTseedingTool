@@ -147,6 +147,13 @@ func DefaultRSSFeeds() []RSSFeed {
 			Enabled: false,
 			Builtin: true,
 		},
+		{
+			ID:      "archive-opensource-movies",
+			Name:    "Internet Archive - 开源/公共领域视频 (官方 BT 种子)",
+			URL:     "https://archive.org/advancedsearch.php?q=collection%3Aopensource_movies+AND+format%3A%22Archive+BitTorrent%22&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=item_size&sort%5B%5D=addeddate+desc&rows=20&output=json",
+			Enabled: false,
+			Builtin: true,
+		},
 	}
 }
 
@@ -239,6 +246,17 @@ func (c *Config) Normalize(dataDir string) error {
 	}
 	if c.RSSFeeds == nil {
 		c.RSSFeeds = DefaultRSSFeeds()
+	} else {
+		existing := make(map[string]struct{}, len(c.RSSFeeds))
+		for _, f := range c.RSSFeeds {
+			existing[f.ID] = struct{}{}
+		}
+		for _, def := range DefaultRSSFeeds() {
+			if _, ok := existing[def.ID]; !ok {
+				def.Enabled = false
+				c.RSSFeeds = append(c.RSSFeeds, def)
+			}
+		}
 	}
 
 	// Clean whitespace from string slices.
