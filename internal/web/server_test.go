@@ -107,3 +107,63 @@ func TestWebServerAuthAndAPIFlow(t *testing.T) {
 		t.Fatalf("unexpected saved config: %+v", saved)
 	}
 }
+
+func TestAPIModeAuthAndDisabledWebUI(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authMgr := auth.NewManager(st)
+	apiKey, err := authMgr.EnsureAPIKey("")
+	if err != nil || !strings.HasPrefix(apiKey, "bts_") {
+		t.Fatalf("expected generated api key, got %q err=%v", apiKey, err)
+	}
+
+	eng, err := engine.NewWithOptions(st, engine.Options{DisableNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	srv := NewServerWithOptions(st, authMgr, eng, tracker.NewManager(st, eng), rss.NewFetcher(st, eng), ServerOptions{APIMode: true})
+	h := srv.Handler()
+
+	// Root should return JSON info rather than HTML console.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"api"`) {
+		t.Fatalf("expected api mode JSON at /, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Password login endpoint must be disabled.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"x"}`)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on login in api-mode, got %d", rec.Code)
+	}
+
+	// Unauthenticated API request rejected.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ping", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without api key, got %d", rec.Code)
+	}
+
+	// Bearer token succeeds.
+	req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("expected 200 on /api/ping with Bearer key, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// X-API-Key header also succeeds on /api/overview.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/overview", nil)
+	req2.Header.Set("X-API-Key", apiKey)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req2)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/overview with X-API-Key, got %d %s", rec.Code, rec.Body.String())
+	}
+}

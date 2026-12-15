@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ const (
 
 var (
 	ErrInvalidPassword = errors.New("密码错误")
+	ErrInvalidAPIKey   = errors.New("API 密钥无效")
 	ErrTooManyAttempts = errors.New("登录尝试过于频繁，请稍后再试")
 	ErrWeakPassword    = errors.New("新密码长度至少需要 6 个字符")
 )
@@ -80,6 +82,80 @@ func (m *Manager) EnsurePassword(override string) (generated string, err error) 
 		return "", err
 	}
 	return generated, nil
+}
+
+// EnsureAPIKey initializes the API key hash from override (CLI/env) or generates a random key on first boot.
+func (m *Manager) EnsureAPIKey(override string) (generated string, err error) {
+	override = strings.TrimSpace(override)
+	if override != "" {
+		if err := m.setAPIKeyHash(override); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+
+	var hasHash bool
+	m.store.ReadState(func(st *store.State) {
+		hasHash = st.APIKeyHash != ""
+	})
+	if hasHash {
+		return "", nil
+	}
+
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	generated = "bts_" + hex.EncodeToString(buf)
+	if err := m.setAPIKeyHash(generated); err != nil {
+		return "", err
+	}
+	return generated, nil
+}
+
+func (m *Manager) setAPIKeyHash(plain string) error {
+	sum := sha256Hex(plain)
+	return m.store.UpdateState(true, func(st *store.State) {
+		st.APIKeyHash = sum
+	})
+}
+
+// VerifyAPIKey validates an API key using constant-time SHA-256 comparison with per-IP brute-force limiting.
+func (m *Manager) VerifyAPIKey(ip, key string) error {
+	if err := m.checkRateLimit(ip); err != nil {
+		return err
+	}
+	var expected string
+	m.store.ReadState(func(st *store.State) {
+		expected = st.APIKeyHash
+	})
+	key = strings.TrimSpace(key)
+	if expected == "" || key == "" {
+		m.recordFailure(ip)
+		return ErrInvalidAPIKey
+	}
+	actual := sha256Hex(key)
+	if subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) != 1 {
+		m.recordFailure(ip)
+		return ErrInvalidAPIKey
+	}
+	m.clearFailure(ip)
+	return nil
+}
+
+// ExtractAPIKey reads the API key from Authorization: Bearer <key> or X-API-Key header.
+func ExtractAPIKey(r *http.Request) string {
+	if authz := strings.TrimSpace(r.Header.Get("Authorization")); authz != "" {
+		if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+			return strings.TrimSpace(authz[7:])
+		}
+	}
+	return strings.TrimSpace(r.Header.Get("X-API-Key"))
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 func (m *Manager) setPasswordHash(plain string) error {

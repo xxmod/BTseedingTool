@@ -12,16 +12,20 @@
 - **月流量熔断限制**：独立配置月上传上限、月下载上限、月双向总流量上限与每月重置日（1–28 号）；任一超标立即停止全部种子与 Peer 连接、暂停自动拉新，到期自动清零并恢复做种。
 - **实时 Peer 观测与限速**：实时查看全局上传/下载速度、重启保留的历史累计流量、最近 3 分钟纯色速率折线图、当前对接用户总数及每个 Peer 的客户端、实时速率与上传下载量；支持热更新全局上传/下载限速。
 - **单密码安全登录**：仅落盘 bcrypt 哈希，支持环境变量/命令行初始化或首次随机生成强密码，`HttpOnly` 签名会话 Cookie + 按 IP 登录防爆破限流。
+- **双端分离与多服务器桌面管理**：服务端支持 `--api-mode` 仅暴露 API 并自动生成高强度随机密钥（关闭本地 Web 控制台）；配套独立的 Windows 图形化桌面管理端（`btseeder-manager.exe`，纯 Go 原生 WebView2 窗口，无需打开浏览器），可集中添加、测试与管理多台远端 VPS 服务器，实时聚合全局总速率、总流量、磁盘与单节点控制。
 - **极简纯色界面**：无渐变色，纯白亮色为主并支持一键切换纯色暗黑模式。
 
-## 快速编译（交叉编译到 Linux VPS）
+## 快速编译
 
 ```bash
-# Linux amd64 (常见 VPS)
+# 服务端：Linux amd64 (常见 VPS)
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/btseeder-linux-amd64 ./cmd/btseeder
 
-# Linux arm64 (如 Oracle ARM / AWS Graviton)
+# 服务端：Linux arm64 (如 Oracle ARM / AWS Graviton)
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/btseeder-linux-arm64 ./cmd/btseeder
+
+# 多服务器图形化管理端：Windows amd64 (无黑框桌面程序)
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/btseeder-manager.exe ./cmd/btseeder-manager
 ```
 
 ## 启动参数与环境变量
@@ -29,9 +33,20 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dis
 | 参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `-data` | `BT_DATA_DIR` | `./data` | 持久化目录（配置、状态、种子与下载文件） |
-| `-listen` | `BT_LISTEN` | `:8080` | Web 管理端监听地址 |
+| `-listen` | `BT_LISTEN` | `:8080` | Web / API 监听地址 |
 | `-bt-port` | `BT_PORT` | `51413` | BitTorrent TCP/UDP 监听端口 |
-| `-password` | `BT_PASSWORD` | 自动生成 | 首次初始化或强制重置 Web 管理密码 |
+| `-password` | `BT_PASSWORD` | 自动生成 | 单机模式 Web 登录密码 |
+| `--api-mode` | `BT_API_MODE` | `false` | 启用纯 API 节点模式：关闭本地 Web 控制台并自动生成 API 密钥 |
+| `--api-key` | `BT_API_KEY` | 自动生成 | 指定或重置 `--api-mode` 的 API 密钥 |
+
+### 多服务器部署（`--api-mode` + Windows 桌面管理端）
+
+1. 在各台远端 VPS 上启动节点：
+   ```bash
+   ./btseeder --api-mode -listen :8080 -bt-port 51413
+   ```
+   首次启动会在控制台打印一次自动生成的 `API 密钥`（仅以 SHA-256 哈希落盘）。
+2. 在 Windows 本地直接双击运行 `btseeder-manager.exe`（基于系统内置 WebView2，无需打开浏览器），点击「添加服务器」，填入各台 VPS 的地址端口（如 `1.2.3.4:8080`）与对应 API 密钥即可集中监控和管理。
 
 首次启动若未设置密码，程序会自动生成 16 位随机密码并在终端打印一次；登录 Web 端后可在「设置 -> 修改登录密码」中修改。
 

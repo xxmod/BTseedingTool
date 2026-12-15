@@ -19,31 +19,52 @@ import (
 	"btseeder/internal/web/static"
 )
 
-// Server serves the embedded Web UI and authenticated JSON API.
+// ServerOptions controls optional server behaviors such as API-only mode.
+type ServerOptions struct {
+	APIMode bool
+}
+
+// Server serves the embedded Web UI (unless APIMode is enabled) and authenticated JSON API.
 type Server struct {
 	store   *store.Store
 	auth    *auth.Manager
 	engine  *engine.Engine
 	tracker *tracker.Manager
 	rss     *rss.Fetcher
+	apiMode bool
 	httpSrv *http.Server
 }
 
 func NewServer(st *store.Store, authMgr *auth.Manager, eng *engine.Engine, trk *tracker.Manager, rssFetcher *rss.Fetcher) *Server {
+	return NewServerWithOptions(st, authMgr, eng, trk, rssFetcher, ServerOptions{})
+}
+
+func NewServerWithOptions(st *store.Store, authMgr *auth.Manager, eng *engine.Engine, trk *tracker.Manager, rssFetcher *rss.Fetcher, opts ServerOptions) *Server {
 	s := &Server{
 		store:   st,
 		auth:    authMgr,
 		engine:  eng,
 		tracker: trk,
 		rss:     rssFetcher,
+		apiMode: opts.APIMode,
 	}
 
 	mux := http.NewServeMux()
-	// Auth endpoints
-	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
-	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
-	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
-	mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.handleChangePassword))
+	// Health / node verification endpoint (authenticated)
+	mux.HandleFunc("GET /api/ping", s.requireAuth(s.handlePing))
+
+	// Auth endpoints (password login disabled in --api-mode)
+	if !opts.APIMode {
+		mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+		mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+		mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+		mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.handleChangePassword))
+	} else {
+		disabled := func(w http.ResponseWriter, r *http.Request) {
+			writeError(w, http.StatusForbidden, "当前节点运行在 --api-mode，仅支持 API 密钥访问")
+		}
+		mux.HandleFunc("/api/auth/", disabled)
+	}
 
 	// Telemetry endpoints
 	mux.HandleFunc("GET /api/overview", s.requireAuth(s.handleOverview))
@@ -64,21 +85,35 @@ func NewServer(st *store.Store, authMgr *auth.Manager, eng *engine.Engine, trk *
 	mux.HandleFunc("POST /api/rss/sync", s.requireAuth(s.handleSyncRSS))
 	mux.HandleFunc("POST /api/monthly/reset", s.requireAuth(s.handleResetMonthly))
 
-	// Embedded static UI
-	fileServer := http.FileServer(http.FS(static.FS))
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			data, err := fs.ReadFile(static.FS, "index.html")
-			if err != nil {
-				http.Error(w, "ui not found", http.StatusInternalServerError)
+	// Embedded static UI (disabled in --api-mode)
+	if opts.APIMode {
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				writeError(w, http.StatusNotFound, "API 路由不存在")
 				return
 			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(data)
-			return
-		}
-		fileServer.ServeHTTP(w, r)
-	})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"service": "btseeder",
+				"mode":    "api",
+				"message": "Web 控制台已关闭，请通过 BTSeeder 管理端使用 API 密钥连接管理。",
+			})
+		})
+	} else {
+		fileServer := http.FileServer(http.FS(static.FS))
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+				data, err := fs.ReadFile(static.FS, "index.html")
+				if err != nil {
+					http.Error(w, "ui not found", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(data)
+				return
+			}
+			fileServer.ServeHTTP(w, r)
+		})
+	}
 
 	cfg := st.Config()
 	s.httpSrv = &http.Server{
@@ -112,12 +147,44 @@ func securityHeaders(next http.Handler) http.Handler {
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.auth.IsAuthenticated(r) {
-			writeError(w, http.StatusUnauthorized, "未登录或会话已过期")
+		apiKey := auth.ExtractAPIKey(r)
+		if s.apiMode {
+			if err := s.auth.VerifyAPIKey(auth.ClientIP(r), apiKey); err != nil {
+				code := http.StatusUnauthorized
+				if errors.Is(err, auth.ErrTooManyAttempts) {
+					code = http.StatusTooManyRequests
+				}
+				writeError(w, code, err.Error())
+				return
+			}
+			next(w, r)
 			return
 		}
-		next(w, r)
+
+		// Standard web mode: allow valid session cookie, or API key if configured.
+		if s.auth.IsAuthenticated(r) {
+			next(w, r)
+			return
+		}
+		if apiKey != "" {
+			if err := s.auth.VerifyAPIKey(auth.ClientIP(r), apiKey); err == nil {
+				next(w, r)
+				return
+			}
+		}
+		writeError(w, http.StatusUnauthorized, "未登录或会话已过期")
 	}
+}
+
+func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
+	mode := "web"
+	if s.apiMode {
+		mode = "api"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"mode": mode,
+	})
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {

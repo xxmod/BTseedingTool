@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,15 +26,19 @@ func main() {
 	defaultData := envOr("BT_DATA_DIR", "./data")
 	defaultListen := os.Getenv("BT_LISTEN")
 	defaultPassword := os.Getenv("BT_PASSWORD")
+	defaultAPIKey := os.Getenv("BT_API_KEY")
+	defaultAPIMode := envBool("BT_API_MODE")
 	defaultBTPort := 0
 	if p, err := strconv.Atoi(os.Getenv("BT_PORT")); err == nil && p > 0 {
 		defaultBTPort = p
 	}
 
 	dataDir := flag.String("data", defaultData, "数据持久化目录（配置、状态与下载文件）")
-	listenAddr := flag.String("listen", defaultListen, "Web 管理端监听地址（例如 :8080，留空使用配置文件）")
+	listenAddr := flag.String("listen", defaultListen, "监听地址（例如 :8080，留空使用配置文件）")
 	btPort := flag.Int("bt-port", defaultBTPort, "BitTorrent 监听端口（例如 51413，0 表示使用配置文件）")
-	password := flag.String("password", defaultPassword, "设置/重置 Web 管理端登录密码（也可通过环境变量 BT_PASSWORD 指定）")
+	password := flag.String("password", defaultPassword, "设置/重置 Web 管理端登录密码（环境变量 BT_PASSWORD）")
+	apiMode := flag.Bool("api-mode", defaultAPIMode, "仅以 API 模式运行：关闭本地 Web 控制台并自动生成 API 密钥（环境变量 BT_API_MODE）")
+	apiKey := flag.String("api-key", defaultAPIKey, "设置/重置 API 密钥（环境变量 BT_API_KEY）")
 	flag.Parse()
 
 	st, err := store.Open(*dataDir)
@@ -62,17 +67,40 @@ func main() {
 	}
 
 	authMgr := auth.NewManager(st)
-	generated, err := authMgr.EnsurePassword(*password)
-	if err != nil {
-		slog.Error("初始化管理密码失败", "err", err)
-		os.Exit(1)
-	}
-	if generated != "" {
-		fmt.Println("============================================================")
-		fmt.Println("首次启动已自动生成 Web 管理密码（仅显示一次，请妥善保存）：")
-		fmt.Printf("  密码: %s\n", generated)
-		fmt.Println("登录后可在「设置 -> 修改登录密码」中随时更改。")
-		fmt.Println("============================================================")
+	if *apiMode {
+		generatedKey, err := authMgr.EnsureAPIKey(*apiKey)
+		if err != nil {
+			slog.Error("初始化 API 密钥失败", "err", err)
+			os.Exit(1)
+		}
+		if generatedKey != "" {
+			fmt.Println("============================================================")
+			fmt.Println("已启用 --api-mode，首次启动自动生成 API 密钥（仅显示一次）：")
+			fmt.Printf("  API 密钥: %s\n", generatedKey)
+			fmt.Printf("  监听地址: %s\n", cfg.ListenAddr)
+			fmt.Println("请将该密钥和服务器地址端口填入 BTSeeder Windows 管理端。")
+			fmt.Println("============================================================")
+		}
+	} else {
+		generated, err := authMgr.EnsurePassword(*password)
+		if err != nil {
+			slog.Error("初始化管理密码失败", "err", err)
+			os.Exit(1)
+		}
+		if generated != "" {
+			fmt.Println("============================================================")
+			fmt.Println("首次启动已自动生成 Web 管理密码（仅显示一次，请妥善保存）：")
+			fmt.Printf("  密码: %s\n", generated)
+			fmt.Println("登录后可在「设置 -> 修改登录密码」中随时更改。")
+			fmt.Println("============================================================")
+		}
+		// Optional: also allow setting an API key in standard mode if explicitly provided.
+		if strings.TrimSpace(*apiKey) != "" {
+			if _, err := authMgr.EnsureAPIKey(*apiKey); err != nil {
+				slog.Error("初始化 API 密钥失败", "err", err)
+				os.Exit(1)
+			}
+		}
 	}
 
 	eng, err := engine.New(st)
@@ -87,12 +115,19 @@ func main() {
 	rssFetcher := rss.NewFetcher(st, eng)
 	rssFetcher.Start()
 
-	srv := web.NewServer(st, authMgr, eng, trkMgr, rssFetcher)
+	srv := web.NewServerWithOptions(st, authMgr, eng, trkMgr, rssFetcher, web.ServerOptions{
+		APIMode: *apiMode,
+	})
 
 	errCh := make(chan error, 1)
 	go func() {
+		mode := "web"
+		if *apiMode {
+			mode = "api"
+		}
 		slog.Info("BTSeeder 启动完成",
-			"web", cfg.ListenAddr,
+			"mode", mode,
+			"listen", cfg.ListenAddr,
 			"bt_port", cfg.BTListenPort,
 			"data_dir", st.DataDir(),
 			"download_dir", cfg.DownloadDir,
@@ -129,4 +164,9 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
 }

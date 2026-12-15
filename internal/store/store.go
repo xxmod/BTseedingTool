@@ -44,6 +44,7 @@ type TorrentRecord struct {
 // State holds all persistent runtime state.
 type State struct {
 	PasswordHash     string                    `json:"password_hash"`
+	APIKeyHash       string                    `json:"api_key_hash,omitempty"`
 	SessionSecret    string                    `json:"session_secret"`
 	TotalUploaded    int64                     `json:"total_uploaded"`
 	TotalDownloaded  int64                     `json:"total_downloaded"`

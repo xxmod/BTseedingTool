@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BTSeeder 多服务器管理端</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div>
+          <div class="brand">BTSeeder</div>
+          <div class="brand-sub">多服务器管理端</div>
+        </div>
+        <button id="theme-toggle" class="btn btn-ghost btn-xs" title="切换明暗主题">暗色</button>
+      </div>
+
+      <div class="sidebar-nav">
+        <button id="nav-cluster" class="side-item active">
+          <span class="side-title">全局总览</span>
+          <span id="side-cluster-badge" class="badge">0/0</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section-label">服务器列表</div>
+      <div id="node-list" class="node-list">
+        <div class="side-empty">暂未添加服务器</div>
+      </div>
+
+      <div class="sidebar-foot">
+        <button id="open-add-node" class="btn btn-primary btn-block">+ 添加服务器</button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- View: Cluster Overview -->
+      <section id="view-cluster" class="view-section">
+        <div class="view-head">
+          <div>
+            <h1 class="view-title">全局服务器总览</h1>
+            <div class="view-sub">实时聚合所有远端 --api-mode 节点状态</div>
+          </div>
+          <button id="cluster-add-btn" class="btn btn-primary btn-sm">+ 添加服务器</button>
+        </div>
+
+        <div id="cluster-empty" class="card empty-guide hidden">
+          <h2 class="panel-title">尚未配置远端服务器</h2>
+          <p class="panel-sub">在远端 Linux VPS 上运行 <code>btseeder --api-mode</code> 启动后，将终端打印的 <strong>API 密钥</strong> 与 <strong>服务器地址端口</strong>（如 <code>1.2.3.4:8080</code>）添加到此处，即可统一管理多台做种服务器。</p>
+          <div style="margin-top:14px;">
+            <button id="guide-add-btn" class="btn btn-primary">添加第一台服务器</button>
+          </div>
+        </div>
+
+        <div id="cluster-content">
+          <div class="stat-grid">
+            <div class="card">
+              <div class="card-label">集群实时上传</div>
+              <div class="card-value text-up" id="cl-up-speed">0 B/s</div>
+              <div class="card-meta">总累计上传 <span id="cl-total-up">0 B</span></div>
+            </div>
+            <div class="card">
+              <div class="card-label">集群实时下载</div>
+              <div class="card-value text-down" id="cl-down-speed">0 B/s</div>
+              <div class="card-meta">总累计下载 <span id="cl-total-down">0 B</span></div>
+            </div>
+            <div class="card">
+              <div class="card-label">集群硬盘占用</div>
+              <div class="card-value" id="cl-disk-used">0 B</div>
+              <div class="card-meta">总配额上限 <span id="cl-disk-limit">不限</span></div>
+            </div>
+            <div class="card">
+              <div class="card-label">在线节点 / 对接用户</div>
+              <div class="card-value"><span id="cl-online">0</span> / <span id="cl-total-nodes">0</span></div>
+              <div class="card-meta">总 Peers <span id="cl-peers">0</span> · 做种 <span id="cl-seeding">0</span> / <span id="cl-torrents">0</span></div>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">服务器状态一览</h2>
+                <div class="panel-sub">点击任意节点进入详细管理</div>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>服务器名称</th>
+                    <th>地址</th>
+                    <th>状态 / 延迟</th>
+                    <th>上传速度</th>
+                    <th>下载速度</th>
+                    <th>硬盘占用</th>
+                    <th>当月双向流量</th>
+                    <th>Peers / 种子</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="cluster-nodes-tbody">
+                  <tr><td colspan="9" class="empty-cell">加载中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Single Node Management -->
+      <section id="view-node" class="view-section hidden">
+        <div class="node-header">
+          <div class="node-header-left">
+            <div class="node-title-row">
+              <span id="nd-dot" class="status-dot dot-offline"></span>
+              <h1 class="view-title" id="nd-name">服务器</h1>
+              <span id="nd-status-badge" class="badge">连接中</span>
+            </div>
+            <div class="view-sub" id="nd-addr">-</div>
+          </div>
+          <div class="node-header-right">
+            <button id="nd-edit-btn" class="btn btn-sm">编辑节点</button>
+            <button id="nd-del-btn" class="btn btn-sm text-danger">移除</button>
+          </div>
+        </div>
+
+        <div class="sub-tabs" id="node-tabs">
+          <button class="sub-tab active" data-tab="overview">概览</button>
+          <button class="sub-tab" data-tab="torrents">种子</button>
+          <button class="sub-tab" data-tab="peers">对接用户</button>
+          <button class="sub-tab" data-tab="settings">设置</button>
+        </div>
+
+        <div id="nd-offline-banner" class="alert-banner hidden">
+          <div><strong>无法连接该服务器</strong>：<span id="nd-offline-msg"></span></div>
+          <button id="nd-retry-btn" class="btn btn-sm">重试连接</button>
+        </div>
+
+        <div id="nd-monthly-banner" class="alert-banner hidden">
+          <div>
+            <strong>月流量熔断已触发</strong>：<span id="nd-m-reason"></span>。当前已停止该节点全部种子与自动拉新，将于 <span id="nd-m-reset-date"></span> 自动重置。
+          </div>
+          <button id="nd-banner-reset-btn" class="btn btn-danger btn-sm">手动重置计数</button>
+        </div>
+
+        <!-- Node Sub-tab: Overview -->
+        <div id="ntab-overview" class="ntab-panel">
+          <div class="stat-grid">
+            <div class="card">
+              <div class="card-label">实时上传速度</div>
+              <div class="card-value text-up" id="ov-up-speed">0 B/s</div>
+              <div class="card-meta">累计上传 <span id="ov-total-up">0 B</span></div>
+            </div>
+            <div class="card">
+              <div class="card-label">实时下载速度</div>
+              <div class="card-value text-down" id="ov-down-speed">0 B/s</div>
+              <div class="card-meta">累计下载 <span id="ov-total-down">0 B</span></div>
+            </div>
+            <div class="card">
+              <div class="card-label">本地硬盘占用</div>
+              <div class="card-value" id="ov-disk-used">0 B</div>
+              <div class="progress-track"><div class="progress-bar" id="ov-disk-bar" style="width:0%"></div></div>
+              <div class="card-meta">上限 <span id="ov-disk-limit">不限</span> · <span id="ov-disk-policy">滚动淘汰</span></div>
+            </div>
+            <div class="card">
+              <div class="card-label">对接用户数 (Peers)</div>
+              <div class="card-value" id="ov-peer-count">0</div>
+              <div class="card-meta">做种 <span id="ov-seeding">0</span> · 下载 <span id="ov-downloading">0</span> · 总任务 <span id="ov-torrents">0</span></div>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">当月流量统计与限额</h2>
+                <div class="panel-sub">周期起点 <span id="ov-m-start">-</span> · 下次重置 <span id="ov-m-reset">-</span>（每月 <span id="ov-m-day">1</span> 日）</div>
+              </div>
+              <span id="ov-m-badge" class="badge badge-ok">运行正常</span>
+            </div>
+            <div class="monthly-grid">
+              <div class="monthly-item">
+                <div class="monthly-row">
+                  <span>当月上传</span>
+                  <span><strong id="ov-m-up">0 B</strong> / <span id="ov-m-up-lim">不限</span></span>
+                </div>
+                <div class="progress-track"><div class="progress-bar bar-up" id="ov-m-up-bar" style="width:0%"></div></div>
+              </div>
+              <div class="monthly-item">
+                <div class="monthly-row">
+                  <span>当月下载</span>
+                  <span><strong id="ov-m-down">0 B</strong> / <span id="ov-m-down-lim">不限</span></span>
+                </div>
+                <div class="progress-track"><div class="progress-bar bar-down" id="ov-m-down-bar" style="width:0%"></div></div>
+              </div>
+              <div class="monthly-item">
+                <div class="monthly-row">
+                  <span>当月双向总量</span>
+                  <span><strong id="ov-m-total">0 B</strong> / <span id="ov-m-total-lim">不限</span></span>
+                </div>
+                <div class="progress-track"><div class="progress-bar" id="ov-m-total-bar" style="width:0%"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">实时传输速率趋势</h2>
+                <div class="panel-sub">最近 3 分钟每秒采样 · 峰值 <span id="chart-peak">0 B/s</span></div>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="legend-dot dot-up"></span>上传</span>
+                <span class="legend-item"><span class="legend-dot dot-down"></span>下载</span>
+              </div>
+            </div>
+            <div class="chart-box">
+              <svg id="speed-chart" viewBox="0 0 800 170" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
+
+          <div class="status-grid">
+            <div class="card status-card">
+              <div>
+                <div class="card-label">Tracker 列表</div>
+                <div class="status-main">已生效 <strong id="ov-tracker-count">0</strong> 条</div>
+                <div class="card-meta" id="ov-tracker-meta">尚未同步</div>
+              </div>
+              <button id="ov-sync-trackers" class="btn btn-sm">立即同步</button>
+            </div>
+            <div class="card status-card">
+              <div>
+                <div class="card-label">种子订阅自动拉取</div>
+                <div class="status-main">运行时长 <strong id="ov-uptime">0s</strong></div>
+                <div class="card-meta" id="ov-rss-meta">尚未拉取</div>
+              </div>
+              <button id="ov-sync-rss" class="btn btn-sm">立即拉取</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Node Sub-tab: Torrents -->
+        <div id="ntab-torrents" class="ntab-panel hidden">
+          <div class="card">
+            <div class="toolbar">
+              <form id="add-torrent-form" class="add-form">
+                <input id="add-target" type="text" class="input" placeholder="粘贴磁力链接 (v1/v2)、纯 InfoHash、Archive.org 链接或 .torrent 地址">
+                <button type="submit" class="btn btn-primary">添加种子</button>
+              </form>
+              <div class="toolbar-actions">
+                <label class="btn" for="upload-torrent-file">上传 .torrent</label>
+                <input id="upload-torrent-file" type="file" accept=".torrent" class="hidden">
+                <button id="torrents-sync-rss" class="btn">拉取订阅</button>
+              </div>
+            </div>
+            <div class="filter-bar">
+              <input id="torrent-search" type="text" class="input input-sm" placeholder="筛选种子名称或 InfoHash">
+              <select id="torrent-status-filter" class="input input-sm select-sm">
+                <option value="">全部状态</option>
+                <option value="seeding">做种中</option>
+                <option value="downloading">下载中</option>
+                <option value="metadata">获取元数据</option>
+                <option value="paused">已暂停</option>
+                <option value="monthly_limit">月流量熔断</option>
+              </select>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>状态</th>
+                    <th>体积 / 进度</th>
+                    <th>上传速度</th>
+                    <th>下载速度</th>
+                    <th>累计上传 / 下载</th>
+                    <th>分享率</th>
+                    <th>Peers</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="torrents-tbody">
+                  <tr><td colspan="9" class="empty-cell">暂无种子任务</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Node Sub-tab: Peers -->
+        <div id="ntab-peers" class="ntab-panel hidden">
+          <div class="card">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">当前对接用户明细</h2>
+                <div class="panel-sub">实时活跃连接：<strong id="peers-total-count">0</strong> 个 Peer</div>
+              </div>
+              <div class="filter-inline">
+                <select id="peer-torrent-filter" class="input input-sm select-md">
+                  <option value="">全部种子</option>
+                </select>
+                <input id="peer-search" type="text" class="input input-sm" placeholder="搜索 IP / 客户端">
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>对端地址</th>
+                    <th>客户端</th>
+                    <th>协议</th>
+                    <th>所属种子</th>
+                    <th>上传速度</th>
+                    <th>下载速度</th>
+                    <th>本次上传</th>
+                    <th>本次下载</th>
+                    <th>对方进度</th>
+                  </tr>
+                </thead>
+                <tbody id="peers-tbody">
+                  <tr><td colspan="9" class="empty-cell">当前没有活跃对接的 Peer</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Node Sub-tab: Settings -->
+        <div id="ntab-settings" class="ntab-panel hidden">
+          <form id="settings-form">
+            <div class="card">
+              <h2 class="panel-title">限速与连接参数</h2>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="field-label" for="cfg-up-limit">全局上传限速 (KB/s，0 = 不限)</label>
+                  <input id="cfg-up-limit" type="number" min="0" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-down-limit">全局下载限速 (KB/s，0 = 不限)</label>
+                  <input id="cfg-down-limit" type="number" min="0" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-max-torrents">最大同时任务数</label>
+                  <input id="cfg-max-torrents" type="number" min="1" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-max-conns">单种最大 Peer 连接数</label>
+                  <input id="cfg-max-conns" type="number" min="5" class="input">
+                </div>
+              </div>
+            </div>
+
+            <div class="card panel">
+              <h2 class="panel-title">硬盘占用上限与保种保护</h2>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="field-label" for="cfg-max-disk">硬盘占用上限 (GB，0 = 不限)</label>
+                  <input id="cfg-max-disk" type="number" min="0" step="0.5" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-disk-policy">满盘处理策略</label>
+                  <select id="cfg-disk-policy" class="input">
+                    <option value="rolling">滚动淘汰（带保护门槛，达标后换新）</option>
+                    <option value="stop">只存不删（满盘后暂停拉新）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-max-size">订阅单种最大体积 (GB，0 = 不限)</label>
+                  <input id="cfg-max-size" type="number" min="0" step="0.5" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-min-seed-hours">最低保种保护时长 (小时)</label>
+                  <input id="cfg-min-seed-hours" type="number" min="0" step="1" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-min-ratio">目标分享率阈值</label>
+                  <input id="cfg-min-ratio" type="number" min="0" step="0.1" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-inactive-hours">无上传死种超时 (小时，0 = 禁用)</label>
+                  <input id="cfg-inactive-hours" type="number" min="0" step="1" class="input">
+                </div>
+              </div>
+            </div>
+
+            <div class="card panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title">月上传下载流量熔断限制</h2>
+                  <p class="panel-sub">任一非零上限超标后立即停止该节点全部种子，直至下个重置日自动恢复。</p>
+                </div>
+                <button type="button" id="cfg-reset-monthly" class="btn btn-sm">重置当月计数</button>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="field-label" for="cfg-m-up">月上传上限 (GB，0 = 不限)</label>
+                  <input id="cfg-m-up" type="number" min="0" step="1" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-m-down">月下载上限 (GB，0 = 不限)</label>
+                  <input id="cfg-m-down" type="number" min="0" step="1" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-m-total">月双向总流量上限 (GB，0 = 不限)</label>
+                  <input id="cfg-m-total" type="number" min="0" step="1" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-m-day">每月重置日 (1 - 28)</label>
+                  <input id="cfg-m-day" type="number" min="1" max="28" class="input">
+                </div>
+              </div>
+            </div>
+
+            <div class="card panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title">Tracker 列表配置</h2>
+                  <p class="panel-sub">同步后自动热注入全部公开种子，PT 私有种子 (private=1) 自动跳过保护。</p>
+                </div>
+                <button type="button" id="cfg-sync-trackers" class="btn btn-sm">立即同步并注入</button>
+              </div>
+              <div class="field">
+                <label class="field-label">主流预设订阅</label>
+                <div id="tracker-presets-list" class="check-list"></div>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="field-label" for="cfg-custom-tracker-urls">自定义订阅 URL（每行一个）</label>
+                  <textarea id="cfg-custom-tracker-urls" class="input textarea" rows="3"></textarea>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-manual-trackers">手动 Tracker（每行一条，高优先级）</label>
+                  <textarea id="cfg-manual-trackers" class="input textarea" rows="3"></textarea>
+                </div>
+              </div>
+              <div class="field field-narrow">
+                <label class="field-label" for="cfg-tracker-hours">自动更新间隔 (小时)</label>
+                <input id="cfg-tracker-hours" type="number" min="1" class="input">
+              </div>
+              <details class="details-box">
+                <summary>查看当前已生效的 Tracker 列表 (<span id="cfg-effective-tracker-count">0</span>)</summary>
+                <pre id="cfg-effective-trackers" class="code-box"></pre>
+              </details>
+            </div>
+
+            <div class="card panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title">公开 / PT 种子订阅源自动拉取</h2>
+                  <p class="panel-sub">兼容 RSS 2.0、Atom、Torznab、NexusPHP、Nyaa、Internet Archive、JSON、HTML 与纯文本。</p>
+                </div>
+                <button type="button" id="cfg-sync-rss" class="btn btn-sm">立即拉取一次</button>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="check-inline">
+                    <input id="cfg-rss-enabled" type="checkbox">
+                    <span>启用定时自动拉取种子</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label class="check-inline">
+                    <input id="cfg-rss-prioritize" type="checkbox">
+                    <span>按“高下载者 / 低做种者”自动优先选种</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-rss-interval">轮询间隔 (分钟，最小 5)</label>
+                  <input id="cfg-rss-interval" type="number" min="5" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-rss-max-add">单次同步最多拉取数量</label>
+                  <input id="cfg-rss-max-add" type="number" min="1" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-rss-min-seeders">最少做种者数 (0 = 不限)</label>
+                  <input id="cfg-rss-min-seeders" type="number" min="0" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-rss-min-leechers">最少下载者数 (0 = 不限)</label>
+                  <input id="cfg-rss-min-leechers" type="number" min="0" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-rss-max-seeders">最多做种者数 (0 = 不限)</label>
+                  <input id="cfg-rss-max-seeders" type="number" min="0" class="input">
+                </div>
+              </div>
+              <div class="field" style="margin-top:12px;">
+                <label class="field-label">订阅源列表</label>
+                <div id="rss-feeds-list" class="feed-list"></div>
+              </div>
+              <div class="feed-add-row">
+                <input id="new-rss-name" type="text" class="input input-sm" placeholder="自定义源名称">
+                <input id="new-rss-url" type="url" class="input input-sm" placeholder="RSS / Atom / Torznab / JSON / HTML 地址">
+                <button type="button" id="add-rss-btn" class="btn btn-sm">添加订阅源</button>
+              </div>
+              <div class="feed-opt-row">
+                <input id="new-rss-cookie" type="password" class="input input-sm" placeholder="可选：站点 Cookie" autocomplete="off">
+                <input id="new-rss-ua" type="text" class="input input-sm" placeholder="可选：自定义 User-Agent">
+              </div>
+            </div>
+
+            <div class="save-bar">
+              <button type="submit" class="btn btn-primary">保存节点配置</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Add / Edit Server Modal -->
+  <div id="node-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 class="panel-title" id="modal-title">添加服务器</h2>
+        <button id="modal-close" class="btn btn-ghost btn-xs">关闭</button>
+      </div>
+      <form id="node-form">
+        <input id="node-id" type="hidden">
+        <div class="field">
+          <label class="field-label" for="node-name">服务器名称</label>
+          <input id="node-name" type="text" class="input" placeholder="例如：荷兰 VPS-01">
+        </div>
+        <div class="field" style="margin-top:10px;">
+          <label class="field-label" for="node-address">服务器地址与端口</label>
+          <input id="node-address" type="text" class="input" placeholder="例如：1.2.3.4:8080 或 https://bt.example.com" required>
+        </div>
+        <div class="field" style="margin-top:10px;">
+          <label class="field-label" for="node-apikey">API 密钥 <span id="node-key-hint" class="hint-text"></span></label>
+          <input id="node-apikey" type="password" class="input" placeholder="粘贴远端 --api-mode 启动时生成的密钥" autocomplete="off">
+        </div>
+        <div class="field" style="margin-top:10px;">
+          <label class="check-inline">
+            <input id="node-insecure" type="checkbox">
+            <span>跳过 HTTPS 自签证书校验</span>
+          </label>
+        </div>
+        <div id="node-test-result" class="test-result hidden"></div>
+        <div class="modal-foot">
+          <button type="button" id="node-test-btn" class="btn">测试连接</button>
+          <div class="modal-foot-right">
+            <button type="button" id="modal-cancel" class="btn">取消</button>
+            <button type="submit" class="btn btn-primary">保存</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

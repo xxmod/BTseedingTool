@@ -1,5 +1,7 @@
 /data/
+/manager-data/
 /dist/
 /btseeder
 /btseeder.exe
+/btseeder-manager.exe
 *.tmp
