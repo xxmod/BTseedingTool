@@ -58,7 +58,10 @@ type peerPrev struct {
 // Engine wraps anacrolix/torrent with rate limiting, peer telemetry, disk quota protection, and monthly circuit breaker.
 type Engine struct {
 	store       *store.Store
+	opts        Options
+	clientMu    sync.RWMutex
 	client      *torrent.Client
+	clientPT    bool
 	fileStorage storage.ClientImplCloser
 	httpClient  *http.Client
 
@@ -119,33 +122,7 @@ func NewWithOptions(st *store.Store, opts Options) (*Engine, error) {
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 
-	cc := torrent.NewDefaultClientConfig()
-	cc.DefaultStorage = fileStorage
-	cc.ListenPort = cfg.BTListenPort
-	cc.Seed = true
-	cc.UploadRateLimiter = upLim
-	cc.DownloadRateLimiter = downLim
-	cc.EstablishedConnsPerTorrent = cfg.MaxConnsPerTorrent
-	halfOpen := cfg.MaxConnsPerTorrent / 2
-	if halfOpen < 10 {
-		halfOpen = 10
-	}
-	if halfOpen > 25 {
-		halfOpen = 25
-	}
-	cc.HalfOpenConnsPerTorrent = halfOpen
-	cc.TotalHalfOpenConns = 64
-	cc.MaxUnverifiedBytes = 32 << 20 // 32 MiB cap for low-memory VPS
-	cc.Slogger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	cc.HTTPProxy = http.ProxyFromEnvironment
-	cc.PeriodicallyAnnounceTorrentsToDht = true
-	if opts.DisableNetwork {
-		cc.DisableTCP = true
-		cc.DisableUTP = true
-		cc.NoDHT = true
-		cc.NoDefaultPortForwarding = true
-		cc.DisableTrackers = true
-	}
+	cc := buildClientConfig(cfg, fileStorage, upLim, downLim, opts)
 
 	client, err := torrent.NewClient(cc)
 	if err != nil {
@@ -156,7 +133,9 @@ func NewWithOptions(st *store.Store, opts Options) (*Engine, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
 		store:           st,
+		opts:            opts,
 		client:          client,
+		clientPT:        cfg.GlobalPTMode,
 		fileStorage:     fileStorage,
 		httpClient:      &http.Client{Timeout: 30 * time.Second},
 		uploadLimiter:   upLim,
@@ -186,7 +165,12 @@ func (e *Engine) Close() error {
 	e.cancel()
 	e.wg.Wait()
 	_ = e.store.SaveState()
-	errs := e.client.Close()
+	e.clientMu.Lock()
+	var errs []error
+	if e.client != nil {
+		errs = e.client.Close()
+	}
+	e.clientMu.Unlock()
 	_ = e.fileStorage.Close()
 	if len(errs) > 0 {
 		return errs[0]
@@ -194,11 +178,95 @@ func (e *Engine) Close() error {
 	return nil
 }
 
-// ApplyConfig applies updated runtime settings (speed limits, monthly circuit breaker, etc.).
+// ApplyConfig applies updated runtime settings (speed limits, global PT mode, monthly circuit breaker).
 func (e *Engine) ApplyConfig(cfg config.Config) {
 	applyLimiter(e.uploadLimiter, cfg.UploadLimitKB)
 	applyLimiter(e.downloadLimiter, cfg.DownloadLimitKB)
+
+	e.clientMu.RLock()
+	ptChanged := cfg.GlobalPTMode != e.clientPT
+	e.clientMu.RUnlock()
+	if ptChanged {
+		if err := e.rebuildClient(cfg); err != nil {
+			slog.Error("failed to rebuild BT client for global PT mode change", "global_pt_mode", cfg.GlobalPTMode, "err", err)
+		}
+	}
+
 	e.evaluateMonthlyState(time.Now())
+}
+
+func (e *Engine) rebuildClient(cfg config.Config) error {
+	e.dropAllActive()
+
+	e.clientMu.Lock()
+	if e.client != nil {
+		_ = e.client.Close()
+		e.client = nil
+	}
+	cc := buildClientConfig(cfg, e.fileStorage, e.uploadLimiter, e.downloadLimiter, e.opts)
+	newClient, err := torrent.NewClient(cc)
+	if err != nil {
+		e.clientMu.Unlock()
+		return err
+	}
+	e.client = newClient
+	e.clientPT = cfg.GlobalPTMode
+	e.clientMu.Unlock()
+
+	slog.Info("rebuilt BT client", "global_pt_mode", cfg.GlobalPTMode)
+	e.RestoreTorrents()
+	return nil
+}
+
+func buildClientConfig(cfg config.Config, fileStorage storage.ClientImplCloser, upLim, downLim *rate.Limiter, opts Options) *torrent.ClientConfig {
+	cc := torrent.NewDefaultClientConfig()
+	cc.DefaultStorage = fileStorage
+	cc.ListenPort = cfg.BTListenPort
+	cc.Seed = true
+	cc.UploadRateLimiter = upLim
+	cc.DownloadRateLimiter = downLim
+	cc.EstablishedConnsPerTorrent = cfg.MaxConnsPerTorrent
+	halfOpen := cfg.MaxConnsPerTorrent / 2
+	if halfOpen < 10 {
+		halfOpen = 10
+	}
+	if halfOpen > 25 {
+		halfOpen = 25
+	}
+	cc.HalfOpenConnsPerTorrent = halfOpen
+	cc.TotalHalfOpenConns = 64
+	cc.MaxUnverifiedBytes = 32 << 20 // 32 MiB cap for low-memory VPS
+	cc.Slogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	cc.HTTPProxy = http.ProxyFromEnvironment
+	if cfg.GlobalPTMode {
+		// Strict PT isolation: disable DHT, PEX, and periodic DHT announcements globally.
+		cc.NoDHT = true
+		cc.DisablePEX = true
+		cc.PeriodicallyAnnounceTorrentsToDht = false
+	} else {
+		cc.PeriodicallyAnnounceTorrentsToDht = true
+	}
+	if opts.DisableNetwork {
+		cc.DisableTCP = true
+		cc.DisableUTP = true
+		cc.NoDHT = true
+		cc.NoDefaultPortForwarding = true
+		cc.DisableTrackers = true
+	}
+	return cc
+}
+
+func (e *Engine) isPTFeed(feedID string) bool {
+	if feedID == "" {
+		return false
+	}
+	cfg := e.store.Config()
+	for _, f := range cfg.RSSFeeds {
+		if f.ID == feedID {
+			return f.IsPT
+		}
+	}
+	return false
 }
 
 // ResetMonthlyUsage clears the current billing cycle usage and resumes seeding if previously tripped.
@@ -286,8 +354,11 @@ func NormalizeTarget(raw string) (target string, isMagnet bool) {
 }
 
 // InjectTrackers hot-injects trackers into all currently active NON-PRIVATE torrents.
-// Private (PT, BEP 27 private=1) torrents are strictly skipped to avoid tracker rule violations.
+// Disabled completely in global PT mode, and strictly skips private (PT / IsPT feed) torrents.
 func (e *Engine) InjectTrackers(trackers []string) {
+	if e.store.Config().GlobalPTMode {
+		return
+	}
 	tiers := trackersToTiers(trackers)
 	if len(tiers) == 0 {
 		return
@@ -358,7 +429,7 @@ func (e *Engine) AddTorrentBytes(raw []byte, source, feedID string) (*store.Torr
 	ih := strings.ToLower(mi.HashInfoBytes().HexString())
 	name := info.BestName()
 	totalSize := info.TotalLength()
-	isPriv := isPrivateMetaInfo(&info)
+	isPriv := isPrivateMetaInfo(&info) || e.isPTFeed(feedID) || e.store.Config().GlobalPTMode
 
 	if err := e.preAddChecks(ih, totalSize, source); err != nil {
 		return nil, err
@@ -528,6 +599,7 @@ func (e *Engine) AddMagnet(magnetURI, source, feedID string) (*store.TorrentReco
 	}
 
 	now := time.Now()
+	isPriv := e.isPTFeed(feedID) || e.store.Config().GlobalPTMode
 	rec := &store.TorrentRecord{
 		InfoHash:     ih,
 		Name:         name,
@@ -536,6 +608,7 @@ func (e *Engine) AddMagnet(magnetURI, source, feedID string) (*store.TorrentReco
 		MagnetURI:    norm,
 		AddedAt:      now,
 		LastUploadAt: now,
+		Private:      isPriv,
 	}
 
 	if err := e.store.UpdateState(true, func(st *store.State) {
@@ -779,12 +852,18 @@ func (e *Engine) startTorrentRecord(rec *store.TorrentRecord) error {
 	}
 
 	if rec.MagnetURI != "" {
-		t, err := e.client.AddMagnet(rec.MagnetURI)
+		e.clientMu.RLock()
+		cl := e.client
+		e.clientMu.RUnlock()
+		if cl == nil {
+			return errors.New("BT 引擎未就绪")
+		}
+		t, err := cl.AddMagnet(rec.MagnetURI)
 		if err != nil {
 			return err
 		}
 		e.registerActive(rec.InfoHash, t)
-		if !rec.Private {
+		if !rec.Private && !e.store.Config().GlobalPTMode {
 			e.injectCachedTrackers(t)
 		}
 		go e.waitMagnetInfo(rec.InfoHash, rec.Source, t)
@@ -795,13 +874,19 @@ func (e *Engine) startTorrentRecord(rec *store.TorrentRecord) error {
 }
 
 func (e *Engine) startFromMetaInfo(mi *metainfo.MetaInfo, rec *store.TorrentRecord) error {
-	t, err := e.client.AddTorrent(mi)
+	e.clientMu.RLock()
+	cl := e.client
+	e.clientMu.RUnlock()
+	if cl == nil {
+		return errors.New("BT 引擎未就绪")
+	}
+	t, err := cl.AddTorrent(mi)
 	if err != nil {
 		return err
 	}
 	e.registerActive(rec.InfoHash, t)
 	info, _ := mi.UnmarshalInfo()
-	if !rec.Private && !isPrivateMetaInfo(&info) {
+	if !rec.Private && !isPrivateMetaInfo(&info) && !e.store.Config().GlobalPTMode {
 		e.injectCachedTrackers(t)
 	}
 	t.DownloadAll()
@@ -919,6 +1004,9 @@ func (e *Engine) waitMagnetInfo(ih, source string, t *torrent.Torrent) {
 }
 
 func (e *Engine) injectCachedTrackers(t *torrent.Torrent) {
+	if e.store.Config().GlobalPTMode {
+		return
+	}
 	var trackers []string
 	e.store.ReadState(func(st *store.State) {
 		trackers = append(trackers, st.CachedTrackers...)
@@ -1234,6 +1322,7 @@ func (e *Engine) Overview() OverviewSnapshot {
 	ov.DiskPolicy = cfg.DiskPolicy
 	ov.PeerCount = peerCount
 	ov.SpeedHistory = hist
+	ov.GlobalPTMode = cfg.GlobalPTMode
 	ov.UptimeSec = int64(time.Since(e.startedAt).Seconds())
 
 	e.store.ReadState(func(st *store.State) {

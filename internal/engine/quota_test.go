@@ -257,3 +257,85 @@ func TestPrivateTorrentSkipsPublicTrackerInjection(t *testing.T) {
 		t.Fatal("expected public torrent to receive hot-injected tracker")
 	}
 }
+
+func TestPTFeedTagAndGlobalPTModeIsolation(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.Config()
+	cfg.RSSFeeds = append(cfg.RSSFeeds, config.RSSFeed{
+		ID:      "my-pt-feed",
+		Name:    "Private PT Feed",
+		URL:     "https://pt.example.org/rss.php",
+		Enabled: true,
+		IsPT:    true,
+	})
+	if err := st.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.UpdateState(true, func(s *store.State) {
+		s.CachedTrackers = []string{"udp://public.tracker.cached:1337/announce"}
+	})
+
+	eng, err := NewWithOptions(st, Options{DisableNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// 1. A torrent without private=1 in metainfo, but fetched from an IsPT=true feed,
+	// must be treated as Private and must NEVER receive public trackers.
+	ptFeedRaw := makeTestTorrent(t, "no-private-flag-pt", false, "https://pt.example.org/announce?passkey=abc")
+	rec, err := eng.AddTorrentBytes(ptFeedRaw, "rss", "my-pt-feed")
+	if err != nil {
+		t.Fatalf("add from PT feed failed: %v", err)
+	}
+	if !rec.Private {
+		t.Fatal("expected Private=true for torrent from IsPT feed")
+	}
+
+	eng.InjectTrackers([]string{"udp://public.tracker.hot:6969/announce"})
+	eng.mu.RLock()
+	ptT := eng.active[rec.InfoHash].t
+	eng.mu.RUnlock()
+	ptMI := ptT.Metainfo()
+	for _, tier := range ptMI.UpvertedAnnounceList() {
+		for _, tr := range tier {
+			if strings.Contains(tr, "public.tracker") {
+				t.Fatalf("IsPT feed torrent polluted with public tracker: %s", tr)
+			}
+		}
+	}
+
+	// 2. Enabling GlobalPTMode must hot-rebuild the client and block ALL public tracker injection globally.
+	cfg.GlobalPTMode = true
+	if err := st.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	eng.ApplyConfig(cfg)
+	if !eng.Overview().GlobalPTMode {
+		t.Fatal("expected Overview.GlobalPTMode=true")
+	}
+
+	pubRaw := makeTestTorrent(t, "manual-torrent-in-global-pt", false, "https://site.example.org/announce")
+	rec2, err := eng.AddTorrentBytes(pubRaw, "manual", "")
+	if err != nil {
+		t.Fatalf("add torrent in global PT mode failed: %v", err)
+	}
+	if !rec2.Private {
+		t.Fatal("expected Private=true in GlobalPTMode")
+	}
+	eng.InjectTrackers([]string{"udp://public.tracker.blocked:1337/announce"})
+	eng.mu.RLock()
+	t2 := eng.active[rec2.InfoHash].t
+	eng.mu.RUnlock()
+	t2MI := t2.Metainfo()
+	for _, tier := range t2MI.UpvertedAnnounceList() {
+		for _, tr := range tier {
+			if strings.Contains(tr, "public.tracker") {
+				t.Fatalf("torrent polluted with public tracker while GlobalPTMode is enabled: %s", tr)
+			}
+		}
+	}
+}

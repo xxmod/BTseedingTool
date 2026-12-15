@@ -212,11 +212,19 @@
     $('ov-m-total-lim').textContent = m.total_limit > 0 ? fmtBytes(m.total_limit) : '不限';
     setProgressBar($('ov-m-total-bar'), m.total_limit > 0 ? (m.total / m.total_limit) * 100 : 0, m.tripped);
 
-    $('ov-tracker-count').textContent = ov.tracker_count || 0;
-    const trkMeta = ov.tracker_last_error
-      ? `上次同步 ${fmtTime(ov.tracker_last_sync)} · 错误: ${ov.tracker_last_error}`
-      : `上次同步 ${fmtTime(ov.tracker_last_sync)}`;
-    $('ov-tracker-meta').textContent = trkMeta;
+    const trkBtn = $('ov-sync-trackers');
+    if (ov.global_pt_mode) {
+      $('ov-tracker-count').textContent = '0';
+      $('ov-tracker-meta').textContent = '全局 PT 模式已启用（已禁用公共 Tracker 与 DHT/PEX）';
+      trkBtn.disabled = true;
+    } else {
+      $('ov-tracker-count').textContent = ov.tracker_count || 0;
+      const trkMeta = ov.tracker_last_error
+        ? `上次同步 ${fmtTime(ov.tracker_last_sync)} · 错误: ${ov.tracker_last_error}`
+        : `上次同步 ${fmtTime(ov.tracker_last_sync)}`;
+      $('ov-tracker-meta').textContent = trkMeta;
+      trkBtn.disabled = false;
+    }
 
     $('ov-uptime').textContent = fmtDuration(ov.uptime_sec);
     const rssMeta = ov.rss_last_error
@@ -419,6 +427,8 @@
     $('cfg-m-total').value = cfg.monthly_total_limit_gb;
     $('cfg-m-day').value = cfg.monthly_reset_day;
 
+    $('cfg-global-pt').checked = !!cfg.global_pt_mode;
+    syncPTModeUI();
     $('cfg-custom-tracker-urls').value = (cfg.custom_tracker_urls || []).join('\n');
     $('cfg-manual-trackers').value = (cfg.manual_trackers || []).join('\n');
     $('cfg-tracker-hours').value = cfg.tracker_sync_hours;
@@ -446,6 +456,12 @@
     `).join('');
   }
 
+  function syncPTModeUI() {
+    const on = $('cfg-global-pt').checked;
+    $('tracker-config-body').classList.toggle('is-disabled', on);
+    $('cfg-sync-trackers').disabled = on;
+  }
+
   function renderRSSFeeds() {
     const box = $('rss-feeds-list');
     const feeds = (currentConfig && currentConfig.rss_feeds) || [];
@@ -461,13 +477,20 @@
             <div>
               ${esc(f.name)}
               ${f.builtin ? '<span class="badge">内置</span>' : ''}
+              ${f.is_pt ? '<span class="badge badge-warn">PT 源</span>' : ''}
               ${f.cookie ? '<span class="badge badge-info">已设 Cookie</span>' : ''}
               ${f.user_agent ? '<span class="badge">自定义 UA</span>' : ''}
             </div>
             <div class="feed-url">${esc(f.url)}</div>
           </div>
         </label>
-        ${f.builtin ? '' : `<button type="button" class="btn btn-xs text-danger" data-del-feed="${idx}">移除</button>`}
+        <div class="feed-controls">
+          <label class="check-inline" title="勾选后该源拉取的种子禁止注入公共 Tracker">
+            <input type="checkbox" data-feed-pt-idx="${idx}" ${f.is_pt ? 'checked' : ''}>
+            <span>PT</span>
+          </label>
+          ${f.builtin ? '' : `<button type="button" class="btn btn-xs text-danger" data-del-feed="${idx}">移除</button>`}
+        </div>
       </div>
     `).join('');
   }
@@ -493,7 +516,12 @@
 
     const feeds = (currentConfig.rss_feeds || []).map((f, idx) => {
       const cb = document.querySelector(`input[data-feed-idx="${idx}"]`);
-      return { ...f, enabled: cb ? cb.checked : f.enabled };
+      const ptCb = document.querySelector(`input[data-feed-pt-idx="${idx}"]`);
+      return {
+        ...f,
+        enabled: cb ? cb.checked : f.enabled,
+        is_pt: ptCb ? ptCb.checked : !!f.is_pt,
+      };
     });
 
     const payload = {
@@ -512,6 +540,7 @@
       monthly_download_limit_gb: Number($('cfg-m-down').value) || 0,
       monthly_total_limit_gb: Number($('cfg-m-total').value) || 0,
       monthly_reset_day: Number($('cfg-m-day').value) || 1,
+      global_pt_mode: $('cfg-global-pt').checked,
       tracker_presets: presets,
       custom_tracker_urls: splitLines($('cfg-custom-tracker-urls').value),
       manual_trackers: splitLines($('cfg-manual-trackers').value),
@@ -677,12 +706,15 @@
     $('peer-torrent-filter').addEventListener('change', renderPeers);
     $('peer-search').addEventListener('input', renderPeers);
 
+    $('cfg-global-pt').addEventListener('change', syncPTModeUI);
+
     $('add-rss-btn').addEventListener('click', () => {
       if (!currentConfig) return;
       const name = $('new-rss-name').value.trim();
       const url = $('new-rss-url').value.trim();
       const cookie = $('new-rss-cookie').value.trim();
       const userAgent = $('new-rss-ua').value.trim();
+      const isPT = $('new-rss-is-pt').checked;
       if (!url) {
         showToast('请输入有效的订阅源地址', true);
         return;
@@ -693,6 +725,7 @@
         url,
         enabled: true,
         builtin: false,
+        is_pt: isPT,
         cookie: cookie || undefined,
         user_agent: userAgent || undefined,
       });
@@ -700,6 +733,7 @@
       $('new-rss-url').value = '';
       $('new-rss-cookie').value = '';
       $('new-rss-ua').value = '';
+      $('new-rss-is-pt').checked = false;
       renderRSSFeeds();
       showToast('已添加到列表，请点击“保存全部配置”生效');
     });

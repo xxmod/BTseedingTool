@@ -7,7 +7,7 @@
 - **单二进制零依赖部署**：基于嵌入式 `anacrolix/torrent` + Go `embed.FS` 内嵌静态前端 + `CGO_ENABLED=0` 纯 Go 持久化，传一个二进制即可运行。
 - **多格式 BT / PT 订阅源自动拉取**：内置开源合规公共源（LinuxTracker、DistroWatch、Arch Linux、Internet Archive），全面兼容 **RSS 2.0、Atom、Torznab（Jackett/Prowlarr）、NexusPHP（PT 站）、Nyaa、Internet Archive（集合 RSS / AdvancedSearch JSON / 详情页）、`torrent:`/`bt:` 扩展标签、JSON API、HTML 目录/列表页与纯文本列表**，自动转码 **GBK / GB18030 / Big5**，并支持为单个订阅源配置可选 `Cookie` / `User-Agent`；手动添加支持 v1/v2（BEP 52）磁力链接、纯 40 位 Hex / 32 位 Base32 / 64 位 v2 InfoHash、`archive.org/details/<id>`、`.torrent` URL 及文件上传。
 - **按“高下载者 / 低做种者”自动优先选种**：自动提取 Nyaa、Torznab（支持由 `peers - seeders` 推算）、JSON API 及正文中的做种者/下载者数，跨源汇总后优先挑选下载者多、做种者少（且排除 0 做种死种）的高上传潜力新种，并支持配置最少做种者、最少下载者与最多做种者门槛（不误杀无人数统计的开源源）。
-- **Tracker 列表订阅与 PT 私有安全保护**：内置主流 GitHub Tracker 列表（含 `XIU2/TrackersListCollection` Best/All/HTTP 与 `ngosang/trackerslist` 及官方 CDN 镜像回退）、支持自定义订阅 URL 与高优先级手动 Tracker；定时与手动更新后自动去重并热注入全部公开种子，**自动识别 `private=1` 私有种子（PT）并严格跳过公共 Tracker 注入**，日志中的 `passkey`/`token` 自动脱敏。
+- **Tracker 列表订阅与双层 PT 安全防线**：内置主流 GitHub Tracker 列表（含 `XIU2/TrackersListCollection` Best/All/HTTP 与 `ngosang/trackerslist` 及官方 CDN 镜像回退）、支持自定义订阅 URL 与高优先级手动 Tracker；自动识别 `private=1` 私有种子及**带有 PT 标识的订阅源**并严格禁止注入公共 Tracker；支持一键开启 **全局 PT 安全模式**（热重建引擎彻底关闭 DHT / PEX 与全部公共 Tracker 同步及注入，仅保留种子自带 Tracker），日志中的 `passkey`/`token` 自动脱敏。
 - **硬盘配额与保种保护淘汰**：支持配置本地空间上限（如 40GB），默认采用**带保护门槛的滚动淘汰**（仅淘汰满足最低保种时长且达到目标分享率或长期无上传死种超时的已完成任务；全在保护期内绝不强删），也可随时切换为**只存不删**模式。
 - **月流量熔断限制**：独立配置月上传上限、月下载上限、月双向总流量上限与每月重置日（1–28 号）；任一超标立即停止全部种子与 Peer 连接、暂停自动拉新，到期自动清零并恢复做种。
 - **实时 Peer 观测与限速**：实时查看全局上传/下载速度、重启保留的历史累计流量、最近 3 分钟纯色速率折线图、当前对接用户总数及每个 Peer 的客户端、实时速率与上传下载量；支持热更新全局上传/下载限速。

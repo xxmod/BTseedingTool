@@ -59,12 +59,14 @@ func (m *Manager) Start() {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		// Sync shortly after boot.
+		// Sync shortly after boot unless global PT mode is active.
 		select {
 		case <-m.ctx.Done():
 			return
 		case <-time.After(2 * time.Second):
-			_, _ = m.SyncNow(m.ctx)
+			if !m.store.Config().GlobalPTMode {
+				_, _ = m.SyncNow(m.ctx)
+			}
 		}
 
 		for {
@@ -79,7 +81,9 @@ func (m *Manager) Start() {
 				timer.Stop()
 				return
 			case <-timer.C:
-				_, _ = m.SyncNow(m.ctx)
+				if !m.store.Config().GlobalPTMode {
+					_, _ = m.SyncNow(m.ctx)
+				}
 			}
 		}
 	}()
@@ -107,6 +111,9 @@ func (m *Manager) SyncNow(ctx context.Context) (SyncResult, error) {
 	}()
 
 	cfg := m.store.Config()
+	if cfg.GlobalPTMode {
+		return SyncResult{}, fmt.Errorf("已启用全局 PT 模式，已禁止拉取和注入公共 Tracker")
+	}
 	seen := make(map[string]struct{})
 	merged := make([]string, 0, 128)
 	addUnique := func(list []string) int {

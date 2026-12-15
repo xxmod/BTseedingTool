@@ -66,3 +66,34 @@ udp://tracker.opentrackr.org:1337/announce
 		t.Fatalf("expected manual tracker first, got %s", inj.got[0])
 	}
 }
+
+func TestTrackerSyncBlockedInGlobalPTMode(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		_, _ = w.Write([]byte("udp://public.tracker:1337/announce\n"))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.Config()
+	cfg.GlobalPTMode = true
+	cfg.TrackerPresets = []config.TrackerPreset{
+		{ID: "p", Name: "P", URLs: []string{srv.URL}, Enabled: true},
+	}
+	if err := st.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	inj := &mockInjector{}
+	mgr := NewManager(st, inj)
+	if _, err := mgr.SyncNow(context.Background()); err == nil {
+		t.Fatal("expected SyncNow to fail/block in GlobalPTMode")
+	}
+	if called || len(inj.got) != 0 {
+		t.Fatalf("expected zero network fetch and zero injected trackers in GlobalPTMode, called=%v injected=%v", called, inj.got)
+	}
+}

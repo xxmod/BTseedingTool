@@ -331,33 +331,41 @@
           <div class="card panel">
             <div class="panel-head">
               <div>
-                <h2 class="panel-title">Tracker 列表配置</h2>
-                <p class="panel-sub">支持主流 GitHub Tracker 列表（含镜像回退）及自定义订阅，同步后自动去重并热注入全部种子。</p>
+                <h2 class="panel-title">Tracker 列表与 PT 安全模式</h2>
+                <p class="panel-sub">支持主流 GitHub Tracker 列表及自定义订阅；开启全局 PT 模式后将彻底关闭 DHT、PEX 及所有公共 Tracker 注入。</p>
               </div>
               <button type="button" id="cfg-sync-trackers" class="btn btn-sm">立即同步并注入</button>
             </div>
-            <div class="field">
-              <label class="field-label">主流预设订阅</label>
-              <div id="tracker-presets-list" class="check-list"></div>
+            <div class="pt-mode-box">
+              <label class="check-inline">
+                <input id="cfg-global-pt" type="checkbox">
+                <span><strong>启用全局 PT 安全模式</strong>（彻底禁用 DHT / PEX 与公共 Tracker 同步及注入，仅保留种子自带 Tracker，保存后自动生效）</span>
+              </label>
             </div>
-            <div class="form-grid">
+            <div id="tracker-config-body">
               <div class="field">
-                <label class="field-label" for="cfg-custom-tracker-urls">自定义订阅 URL（每行一个 .txt 地址）</label>
-                <textarea id="cfg-custom-tracker-urls" class="input textarea" rows="4" placeholder="https://raw.githubusercontent.com/.../best.txt"></textarea>
+                <label class="field-label">主流预设订阅</label>
+                <div id="tracker-presets-list" class="check-list"></div>
               </div>
-              <div class="field">
-                <label class="field-label" for="cfg-manual-trackers">手动添加 Tracker（每行一条，高优先级）</label>
-                <textarea id="cfg-manual-trackers" class="input textarea" rows="4" placeholder="udp://tracker.opentrackr.org:1337/announce"></textarea>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="field-label" for="cfg-custom-tracker-urls">自定义订阅 URL（每行一个 .txt 地址）</label>
+                  <textarea id="cfg-custom-tracker-urls" class="input textarea" rows="4" placeholder="https://raw.githubusercontent.com/.../best.txt"></textarea>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="cfg-manual-trackers">手动添加 Tracker（每行一条，高优先级）</label>
+                  <textarea id="cfg-manual-trackers" class="input textarea" rows="4" placeholder="udp://tracker.opentrackr.org:1337/announce"></textarea>
+                </div>
               </div>
+              <div class="field field-narrow">
+                <label class="field-label" for="cfg-tracker-hours">自动更新间隔 (小时)</label>
+                <input id="cfg-tracker-hours" type="number" min="1" class="input">
+              </div>
+              <details class="details-box">
+                <summary>查看当前已生效的 Tracker 列表 (<span id="cfg-effective-tracker-count">0</span>)</summary>
+                <pre id="cfg-effective-trackers" class="code-box"></pre>
+              </details>
             </div>
-            <div class="field field-narrow">
-              <label class="field-label" for="cfg-tracker-hours">自动更新间隔 (小时)</label>
-              <input id="cfg-tracker-hours" type="number" min="1" class="input">
-            </div>
-            <details class="details-box">
-              <summary>查看当前已生效的 Tracker 列表 (<span id="cfg-effective-tracker-count">0</span>)</summary>
-              <pre id="cfg-effective-trackers" class="code-box"></pre>
-            </details>
           </div>
 
           <!-- RSS Feeds -->
@@ -416,6 +424,12 @@
             <div class="feed-opt-row">
               <input id="new-rss-cookie" type="password" class="input input-sm" placeholder="可选：站点 Cookie（PT 站或登录态源使用）" autocomplete="off">
               <input id="new-rss-ua" type="text" class="input input-sm" placeholder="可选：自定义 User-Agent">
+            </div>
+            <div style="margin-top:8px;">
+              <label class="check-inline">
+                <input id="new-rss-is-pt" type="checkbox">
+                <span>标记为 PT 源（该源拉取的种子严格禁止注入公共 Tracker）</span>
+              </label>
             </div>
           </div>
 

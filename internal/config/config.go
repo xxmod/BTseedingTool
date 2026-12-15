@@ -26,6 +26,7 @@ type RSSFeed struct {
 	URL       string `json:"url"`
 	Enabled   bool   `json:"enabled"`
 	Builtin   bool   `json:"builtin"`
+	IsPT      bool   `json:"is_pt,omitempty"`
 	Cookie    string `json:"cookie,omitempty"`
 	UserAgent string `json:"user_agent,omitempty"`
 }
@@ -56,7 +57,8 @@ type Config struct {
 	MonthlyTotalLimitGB    float64 `json:"monthly_total_limit_gb"`
 	MonthlyResetDay        int     `json:"monthly_reset_day"`
 
-	// Tracker management.
+	// Tracker & PT isolation settings.
+	GlobalPTMode      bool            `json:"global_pt_mode"`
 	TrackerPresets    []TrackerPreset `json:"tracker_presets"`
 	CustomTrackerURLs []string        `json:"custom_tracker_urls"`
 	ManualTrackers    []string        `json:"manual_trackers"`

@@ -83,6 +83,7 @@ type OverviewSnapshot struct {
 	PeerCount        int             `json:"peer_count"`
 	Monthly          MonthlySnapshot `json:"monthly"`
 	SpeedHistory     []SpeedPoint    `json:"speed_history"`
+	GlobalPTMode     bool            `json:"global_pt_mode"`
 	TrackerCount     int             `json:"tracker_count"`
 	TrackerLastSync  time.Time       `json:"tracker_last_sync"`
 	TrackerLastError string          `json:"tracker_last_error,omitempty"`
